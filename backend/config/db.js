@@ -17,7 +17,7 @@ const db = mysql.createPool({
     ssl: useSsl ? { minVersion: "TLSv1.2", rejectUnauthorized: true } : undefined,
 
     waitForConnections: true,
-    connectionLimit: 20,
+    connectionLimit: 10,
     queueLimit: 0,
     enableKeepAlive: true,
     keepAliveInitialDelay: 10000
@@ -28,6 +28,15 @@ const connectDB = async () => {
         const connection = await db.getConnection();
         console.log("MySQL Database Connected Successfully!");
         connection.release();
+
+        // Pre-warm pooled connections in the background so concurrent dashboard loads avoid TLS handshake stalls
+        Promise.all(
+            Array.from({ length: 6 }, () =>
+                db.getConnection().then((c) => {
+                    c.release();
+                })
+            )
+        ).catch(() => {});
     } catch (error) {
         console.error("MySQL Connection Failed:", error.message);
         process.exit(1);

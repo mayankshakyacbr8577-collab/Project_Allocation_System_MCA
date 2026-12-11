@@ -8,8 +8,10 @@ import {
 } from "../../services/projectService";
 import { getMyProject } from "../../services/allocationService";
 import { getMyProfile } from "../../services/directoryService";
+import { emitNotificationsUpdated } from "../../services/studentTeamService";
 import ProjectFilters from "../../components/project-ideas/ProjectFilters";
 import ProjectCard from "../../components/project-ideas/ProjectCard";
+import ProjectDetailsModal from "../../components/project-ideas/ProjectDetailsModal";
 import ConfirmModal from "../../components/project-ideas/ConfirmModal";
 import Pagination from "../../components/project-ideas/Pagination";
 import Toast from "../../components/project-ideas/Toast";
@@ -30,6 +32,7 @@ const EMPTY_FILTERS = {
     sdg_id: "",
     domain_id: "",
     difficulty: "",
+    contributor_type: "",
 };
 
 function StudentMarketplace() {
@@ -45,6 +48,7 @@ function StudentMarketplace() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
 
+    const [viewingProject, setViewingProject] = useState(null);
     const [selectTarget, setSelectTarget] = useState(null);
     const [selectLoading, setSelectLoading] = useState(false);
     const [toast, setToast] = useState(null);
@@ -134,6 +138,7 @@ function StudentMarketplace() {
             setSelectLoading(true);
             const response = await selectProjectForStudent(targetId);
             showToast(response.message || "Project selection request submitted.");
+            emitNotificationsUpdated();
             const freshAllocRes = await getMyProject().catch(() => null);
             setMyAllocation(
                 freshAllocRes?.allocation || {
@@ -163,7 +168,7 @@ function StudentMarketplace() {
             {/* Header */}
             <div>
                 <h1 className="text-[22px] font-bold tracking-tight text-slate-900">
-                    Project Marketplace
+                    Browse Project Ideas
                 </h1>
                 <p className="mt-0.5 text-[13px] text-slate-500">
                     {hasActiveAllocation
@@ -243,6 +248,8 @@ function StudentMarketplace() {
                             filters={filters}
                             onFilterChange={handleFilterChange}
                             lookups={lookups}
+                            compact
+                            showContributorType
                         />
                     </div>
 
@@ -290,6 +297,7 @@ function StudentMarketplace() {
                                         key={project.id}
                                         project={project}
                                         basePath={basePath}
+                                        onView={setViewingProject}
                                         onSelect={setSelectTarget}
                                         selectionBlockReason={selectionBlockReason}
                                         selectionBlockLabel={selectionBlockLabel}
@@ -304,13 +312,30 @@ function StudentMarketplace() {
                 </>
             )}
 
+            {/* Details Modal */}
+            <ProjectDetailsModal
+                open={Boolean(viewingProject)}
+                project={viewingProject}
+                role={user?.role || "STUDENT"}
+                currentUserId={user?.id}
+                onClose={() => setViewingProject(null)}
+                onSelect={(project) => {
+                    setViewingProject(null);
+                    setSelectTarget(project);
+                }}
+                selectDisabled={Boolean(selectionBlockReason)}
+                selectLabel={selectionBlockLabel || "Select Project"}
+            />
+
             {/* Select confirmation */}
             <ConfirmModal
                 open={Boolean(selectTarget)}
-                title="Select this project?"
+                title={myProfile?.teamId && myProfile?.isTeamLeader ? "Select project for your team?" : "Select this project?"}
                 message={
                     selectTarget
-                        ? `You are about to select "${selectTarget.title}" (${selectTarget.project_code}). Your selection request will be sent to the allocation module for processing.`
+                        ? myProfile?.teamId && myProfile?.isTeamLeader
+                            ? `You are selecting "${selectTarget.title}" (${selectTarget.project_code}) as Team Leader of "${myProfile.teamName}". All accepted team members will be assigned this project.`
+                            : `You are about to select "${selectTarget.title}" (${selectTarget.project_code}). Your selection request will be sent to the allocation module for processing.`
                         : ""
                 }
                 confirmLabel="Select Project"

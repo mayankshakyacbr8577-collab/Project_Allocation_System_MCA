@@ -1,4 +1,9 @@
 import { db } from "../config/db.js";
+import { invalidateLookupTagsCache } from "./projectService.js";
+
+const SETTINGS_CACHE_TTL_MS = 60_000;
+let settingsCache = null;
+let settingsExpiresAt = 0;
 
 const DEFAULT_SETTINGS = {
     id: 1,
@@ -7,6 +12,7 @@ const DEFAULT_SETTINGS = {
     project_coordinator: "Dr. Rajeev Saxena",
     selection_deadline: "2026-12-31",
     max_team_size: 4,
+    team_invitation_expiry_hours: 72,
     allow_student_self_selection: true,
     require_faculty_approval: false
 };
@@ -15,6 +21,10 @@ const DEFAULT_SETTINGS = {
  * Fetch the singleton system_settings row (auto-seeding if missing).
  */
 export const getSystemSettings = async () => {
+    if (settingsCache && settingsExpiresAt > Date.now()) {
+        return settingsCache;
+    }
+
     const [rows] = await db.execute(
         `SELECT
             id,
@@ -23,6 +33,7 @@ export const getSystemSettings = async () => {
             project_coordinator,
             DATE_FORMAT(selection_deadline, '%Y-%m-%d') AS selection_deadline,
             max_team_size,
+            team_invitation_expiry_hours,
             allow_student_self_selection,
             require_faculty_approval,
             updated_at
@@ -35,28 +46,35 @@ export const getSystemSettings = async () => {
         await db.execute(
             `INSERT IGNORE INTO system_settings (
                 id, department_name, academic_year, project_coordinator,
-                selection_deadline, max_team_size, allow_student_self_selection, require_faculty_approval
-            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)`,
+                selection_deadline, max_team_size, team_invitation_expiry_hours,
+                allow_student_self_selection, require_faculty_approval
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 DEFAULT_SETTINGS.department_name,
                 DEFAULT_SETTINGS.academic_year,
                 DEFAULT_SETTINGS.project_coordinator,
                 DEFAULT_SETTINGS.selection_deadline,
                 DEFAULT_SETTINGS.max_team_size,
+                DEFAULT_SETTINGS.team_invitation_expiry_hours,
                 DEFAULT_SETTINGS.allow_student_self_selection,
                 DEFAULT_SETTINGS.require_faculty_approval
             ]
         );
-        return { ...DEFAULT_SETTINGS };
+        settingsCache = { ...DEFAULT_SETTINGS };
+        settingsExpiresAt = Date.now() + SETTINGS_CACHE_TTL_MS;
+        return settingsCache;
     }
 
     const row = rows[0];
-    return {
+    settingsCache = {
         ...row,
         max_team_size: Number(row.max_team_size),
+        team_invitation_expiry_hours: Number(row.team_invitation_expiry_hours || 72),
         allow_student_self_selection: Boolean(row.allow_student_self_selection),
         require_faculty_approval: Boolean(row.require_faculty_approval)
     };
+    settingsExpiresAt = Date.now() + SETTINGS_CACHE_TTL_MS;
+    return settingsCache;
 };
 
 /**
@@ -90,6 +108,11 @@ export const updateSystemSettings = async (payload) => {
             ? Number(payload.max_team_size)
             : current.max_team_size;
 
+    const teamInvitationExpiryHours =
+        payload.team_invitation_expiry_hours !== undefined
+            ? Number(payload.team_invitation_expiry_hours)
+            : Number(current.team_invitation_expiry_hours || 72);
+
     const allowSelfSelection =
         payload.allow_student_self_selection !== undefined
             ? Boolean(payload.allow_student_self_selection)
@@ -114,6 +137,16 @@ export const updateSystemSettings = async (payload) => {
         throw error;
     }
 
+    if (
+        !Number.isInteger(teamInvitationExpiryHours) ||
+        teamInvitationExpiryHours < 1 ||
+        teamInvitationExpiryHours > 720
+    ) {
+        const error = new Error("Team invitation expiry must be between 1 and 720 hours.");
+        error.statusCode = 400;
+        throw error;
+    }
+
     await db.execute(
         `UPDATE system_settings
          SET department_name = ?,
@@ -121,6 +154,7 @@ export const updateSystemSettings = async (payload) => {
              project_coordinator = ?,
              selection_deadline = ?,
              max_team_size = ?,
+             team_invitation_expiry_hours = ?,
              allow_student_self_selection = ?,
              require_faculty_approval = ?
          WHERE id = 1`,
@@ -130,11 +164,14 @@ export const updateSystemSettings = async (payload) => {
             projectCoordinator,
             selectionDeadline,
             maxTeamSize,
+            teamInvitationExpiryHours,
             allowSelfSelection,
             requireFacultyApproval
         ]
     );
 
+    settingsCache = null;
+    settingsExpiresAt = 0;
     return getSystemSettings();
 };
 
@@ -199,6 +236,8 @@ export const createLookupTag = async ({ tag_type, code, label }) => {
             [normalizedType, cleanCode.slice(0, 32), cleanLabel.slice(0, 100)]
         );
 
+        invalidateLookupTagsCache();
+
         return {
             id: result.insertId,
             tag_type: normalizedType,
@@ -230,6 +269,8 @@ export const updateLookupTagStatus = async (tagId, isActive) => {
         error.statusCode = 404;
         throw error;
     }
+
+    invalidateLookupTagsCache();
 
     const [rows] = await db.execute(
         `SELECT id, tag_type, code, label, is_active FROM lookup_tags WHERE id = ? LIMIT 1`,

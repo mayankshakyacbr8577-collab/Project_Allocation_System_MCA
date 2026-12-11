@@ -1,15 +1,17 @@
-import { randomBytes } from "crypto";
+import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
+import { randomBytes } from "crypto";
 import { Readable } from "stream";
 import ExcelJS from "exceljs";
 
 import {
     getAllAlumni,
     getAlumniInvitationStats,
-    bulkImportAlumni,
     addAlumni,
     updateAlumni,
-    deleteAlumni
+    deleteAlumni,
+    upsertAlumniBatch
 } from "../services/alumniService.js";
 
 import {
@@ -20,7 +22,85 @@ import {
 import { isEmailConfigured, sendEmail } from "../services/emailService.js";
 import { db } from "../config/db.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const KIET_LOGO_PATH = path.resolve(__dirname, "../../frontend/src/assets/logo.png");
 const ALLOWED_DURATIONS = [24, 48, 72, 120, 168, 360];
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const escapeHtml = (value = "") =>
+    String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+const formatDeadlineDate = (dateObj) =>
+    dateObj.toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "long",
+        year: "numeric"
+    });
+
+const buildAlumniInvitationEmail = ({ alumniName, invitationLink, expiryDate }) => {
+    const firstName = String(alumniName || "Alumni").trim().split(/\s+/)[0] || "Alumni";
+    const formattedDeadline = formatDeadlineDate(expiryDate);
+    const hasLogo = fs.existsSync(KIET_LOGO_PATH);
+
+    const subject = "Invitation to contribute a project idea · KIET MCA";
+    const html = `
+        <div style="background-color:#f8fafc;padding:32px 16px;font-family:Arial,Helvetica,sans-serif;color:#475569;">
+            <div style="max-width:580px;margin:0 auto;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:36px 40px;">
+                ${
+                    hasLogo
+                        ? `<div style="margin-bottom:24px;">
+                               <img src="cid:kiet-logo" alt="KIET University" style="height:60px;width:auto;display:block;" />
+                           </div>`
+                        : `<div style="margin-bottom:20px;font-size:18px;font-weight:700;color:#1e3a8a;">KIET University</div>`
+                }
+
+                <h1 style="margin:0 0 20px;font-size:22px;line-height:1.3;font-weight:500;color:#1e3a8a;">
+                    Help shape the next generation of engineers
+                </h1>
+
+                <p style="margin:0 0 14px;font-size:13.5px;line-height:1.6;color:#475569;">
+                    Dear ${escapeHtml(firstName)},
+                </p>
+
+                <p style="margin:0 0 14px;font-size:13.5px;line-height:1.6;color:#475569;">
+                    The MCA Department at KIET Group of Institutions invites you to share an industry-oriented project idea with our students.
+                </p>
+
+                <p style="margin:0 0 26px;font-size:13.5px;line-height:1.6;color:#475569;">
+                    Your experience can help students work on relevant challenges, develop practical skills and create solutions with measurable impact.
+                </p>
+
+                <div style="text-align:center;margin:26px 0 12px;">
+                    <a href="${escapeHtml(invitationLink)}"
+                       style="background-color:#1e3a8a;color:#ffffff;padding:12px 26px;text-decoration:none;border-radius:8px;font-size:13.5px;font-weight:600;display:inline-block;">
+                        Submit Project Idea
+                    </a>
+                </div>
+
+                <p style="margin:0 0 28px;text-align:center;font-size:11px;color:#94a3b8;">
+                    Unique invitation link &middot; Submission deadline: ${escapeHtml(formattedDeadline)}
+                </p>
+
+                <div style="font-size:13px;line-height:1.6;color:#475569;">
+                    <p style="margin:0 0 2px;">Warm regards,</p>
+                    <p style="margin:0;font-weight:700;color:#334155;">Department Project Coordinator</p>
+                    <p style="margin:0;color:#475569;">KIET Group of Institutions</p>
+                </div>
+            </div>
+        </div>
+    `;
+
+    const attachments = hasLogo
+        ? [{ filename: "logo.png", path: KIET_LOGO_PATH, cid: "kiet-logo" }]
+        : undefined;
+
+    return { subject, html, attachments };
+};
 
 // Get all alumni
 export const fetchAlumni = async (req, res) => {
@@ -158,27 +238,6 @@ export const removeAlumni = async (req, res) => {
     }
 };
 
-const buildAlumniInviteEmailHtml = ({ alumniName, durationHours, invitationLink, customMessage = "" }) => `
-    <div style="font-family: Arial, sans-serif; padding: 20px;">
-        <h2>Hello ${alumniName},</h2>
-        <p>You are invited to join the Project Allocation System Alumni Network.</p>
-        <p>Connect with your institution, share real-world project ideas, and mentor future MCA students.</p>
-        ${customMessage ? `<p style="background:#f8fafc;padding:12px;border-left:3px solid #0A4FD8;">${String(customMessage).replace(/[<>]/g, "")}</p>` : ""}
-        <p>This invitation link is valid for <strong>${durationHours} hours</strong>.</p>
-        <a href="${invitationLink}"
-           style="background-color: #15803d;
-           color: white;
-           padding: 12px 20px;
-           text-decoration: none;
-           border-radius: 6px;
-           display: inline-block;">
-           Accept Invitation
-        </a>
-        <p>Please accept the invitation before it expires.</p>
-        <p>Regards,<br>Team Project Allocation System</p>
-    </div>
-`;
-
 const issueInvitationForAlumniRecord = async ({ alumni, durationHours, customMessage = "" }) => {
     const token = randomBytes(32).toString("hex");
     const expiryDate = new Date(Date.now() + durationHours * 60 * 60 * 1000);
@@ -198,15 +257,22 @@ const issueInvitationForAlumniRecord = async ({ alumni, durationHours, customMes
     let emailDelivered = false;
     let warning = null;
     try {
+        const { subject, html, attachments } = buildAlumniInvitationEmail({
+            alumniName: alumni.name,
+            invitationLink,
+            expiryDate
+        });
+        const finalHtml = customMessage
+            ? html.replace(
+                  "<div style=\"text-align:center;",
+                  `<p style="margin:0 0 18px;padding:12px 14px;background:#f8fafc;border-left:3px solid #1e3a8a;font-size:13px;color:#334155;">${escapeHtml(customMessage)}</p><div style="text-align:center;`
+              )
+            : html;
         await sendEmail({
             to: alumni.email,
-            subject: "Invitation to Join Project Allocation System Alumni Network",
-            html: buildAlumniInviteEmailHtml({
-                alumniName: alumni.name,
-                durationHours,
-                invitationLink,
-                customMessage
-            })
+            subject,
+            html: finalHtml,
+            attachments
         });
         emailDelivered = true;
     } catch (emailErr) {
@@ -224,6 +290,44 @@ const issueInvitationForAlumniRecord = async ({ alumni, durationHours, customMes
         emailDelivered,
         warning
     };
+};
+
+// Bulk register/upsert multiple alumni
+export const bulkCreateAlumni = async (req, res) => {
+    try {
+        const alumniList = Array.isArray(req.body?.alumniList) ? req.body.alumniList : [];
+
+        if (alumniList.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: "At least one alumni entry is required."
+            });
+        }
+
+        for (const item of alumniList) {
+            if (!item?.name || !String(item.name).trim() || !item?.email || !EMAIL_REGEX.test(String(item.email).trim())) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Each alumni entry must include a valid name and email address."
+                });
+            }
+        }
+
+        const saved = await upsertAlumniBatch(alumniList);
+        const createdCount = saved.filter((s) => s.created).length;
+
+        return res.status(201).json({
+            success: true,
+            message: `${createdCount} new alumni added (${saved.length - createdCount} existing updated).`,
+            alumni: saved
+        });
+    } catch (error) {
+        console.error("Bulk create alumni error:", error.message);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to save alumni records."
+        });
+    }
 };
 
 // Bulk import alumni from Excel (.xlsx) or CSV (.csv)
@@ -252,44 +356,79 @@ export const importAlumniRecords = async (req, res) => {
             });
         }
 
+        const normalizeCell = (val) => {
+            if (val == null) return "";
+            if (typeof val === "object" && val.text) return String(val.text).trim();
+            if (typeof val === "object" && val.result !== undefined) return String(val.result).trim();
+            return String(val).trim();
+        };
+
         const headerRow = sheet.getRow(1);
-        const colMap = {};
+        const headers = {};
         headerRow.eachCell((cell, colNumber) => {
-            const key = String(cell.value || "")
-                .trim()
-                .toLowerCase()
-                .replace(/[^a-z0-9]/g, "");
-            colMap[colNumber] = key;
+            const key = normalizeCell(cell.value).toLowerCase().replace(/[^a-z0-9]/g, "");
+            if (key) headers[key] = colNumber;
         });
 
-        const records = [];
+        const getCol = (row, keys) => {
+            for (const k of keys) {
+                const col = headers[k];
+                if (col) {
+                    const text = normalizeCell(row.getCell(col).value);
+                    if (text) return text;
+                }
+            }
+            return "";
+        };
+
+        const parsedList = [];
+        const skipped = [];
+
         for (let rowIdx = 2; rowIdx <= sheet.rowCount; rowIdx++) {
             const row = sheet.getRow(rowIdx);
-            const raw = {};
-            row.eachCell((cell, colNumber) => {
-                const header = colMap[colNumber];
-                if (!header) return;
-                const val = typeof cell.value === "object" && cell.value?.text
-                    ? cell.value.text
-                    : cell.value;
-                raw[header] = val;
-            });
-            if (Object.keys(raw).length === 0) continue;
+            const firstName = getCol(row, ["firstname", "first"]);
+            const lastName = getCol(row, ["lastname", "last"]);
+            const fullName = getCol(row, ["name", "alumniname", "fullname"]) || `${firstName} ${lastName}`.trim();
+            const email = getCol(row, ["email", "emailaddress", "mail"]).toLowerCase();
+            const gradRaw = getCol(row, ["graduationyear", "passoutyear", "batchyear", "graduation", "year"]);
+            const company = getCol(row, ["company", "organization", "organisation"]);
+            const designation = getCol(row, ["designation", "role", "title", "position"]);
 
-            records.push({
-                name: raw.name || raw.fullname || raw.alumniname || "",
-                email: raw.email || raw.emailaddress || "",
-                graduationYear: raw.graduationyear || raw.batchyear || raw.passoutyear || raw.year || null,
-                company: raw.company || raw.organization || "",
-                designation: raw.designation || raw.role || raw.title || ""
+            if (!fullName && !email) continue;
+
+            if (!fullName || !email || !EMAIL_REGEX.test(email)) {
+                skipped.push({ row: rowIdx, email: email || "(missing)" });
+                continue;
+            }
+
+            const gradNum = /^\d{4}$/.test(gradRaw) ? Number(gradRaw) : null;
+            parsedList.push({
+                name: fullName,
+                email,
+                graduationYear: gradNum,
+                company: company || null,
+                designation: designation || null
             });
         }
 
-        const summary = await bulkImportAlumni(records);
+        if (parsedList.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: "No valid alumni records found. Ensure Name and Email columns are present."
+            });
+        }
+
+        const saved = await upsertAlumniBatch(parsedList);
+        const createdCount = saved.filter((s) => s.created).length;
+        const updatedCount = saved.length - createdCount;
+
         return res.status(200).json({
             success: true,
-            message: `Imported ${summary.imported} alumni (${summary.skipped} skipped).`,
-            summary
+            message: `Imported ${saved.length} alumni (${createdCount} added, ${updatedCount} updated${skipped.length ? `, ${skipped.length} skipped` : ""}).`,
+            createdCount,
+            updatedCount,
+            skippedCount: skipped.length,
+            summary: { total: parsedList.length + skipped.length, imported: saved.length, skipped: skipped.length }
         });
     } catch (error) {
         console.error("Bulk alumni import error:", error.message);
@@ -299,6 +438,8 @@ export const importAlumniRecords = async (req, res) => {
         });
     }
 };
+
+export const importAlumni = importAlumniRecords;
 
 // Send or resend invitation with selected expiry
 export const sendAlumniInvitation = async (req, res) => {
@@ -418,6 +559,103 @@ export const sendBatchAlumniInvitations = async (req, res) => {
         return res.status(500).json({
             success: false,
             message: "Unable to send batch alumni invitations."
+        });
+    }
+};
+
+// Bulk send invitations to multiple alumni (supports existing alumniIds and/or new alumniList)
+export const sendBulkAlumniInvitations = async (req, res) => {
+    try {
+        const durationHours = Number(req.body?.durationHours || 48);
+        if (!ALLOWED_DURATIONS.includes(durationHours)) {
+            return res.status(400).json({
+                success: false,
+                message: "Select a valid invitation duration."
+            });
+        }
+
+        const alumniIds = Array.isArray(req.body?.alumniIds)
+            ? [...new Set(req.body.alumniIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))]
+            : [];
+        const alumniList = Array.isArray(req.body?.alumniList) ? req.body.alumniList : [];
+
+        if (alumniIds.length === 0 && alumniList.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: "Select or add at least one alumni recipient."
+            });
+        }
+
+        for (const item of alumniList) {
+            if (!item?.name || !String(item.name).trim() || !item?.email || !EMAIL_REGEX.test(String(item.email).trim())) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Each alumni entry must include a valid name and email address."
+                });
+            }
+        }
+
+        const targetIds = [...alumniIds];
+        if (alumniList.length > 0) {
+            const upserted = await upsertAlumniBatch(alumniList);
+            for (const row of upserted) {
+                if (!targetIds.includes(row.id)) targetIds.push(row.id);
+            }
+        }
+
+        const placeholders = targetIds.map(() => "?").join(", ");
+        const [recipients] = await db.execute(
+            `SELECT * FROM alumni WHERE id IN (${placeholders})`,
+            targetIds
+        );
+
+        if (recipients.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "No matching alumni recipients found."
+            });
+        }
+
+        const results = [];
+        let sentCount = 0;
+        let failedCount = 0;
+
+        for (const alumni of recipients) {
+            const outcome = await issueInvitationForAlumniRecord({
+                alumni,
+                durationHours,
+                customMessage: req.body?.customMessage || ""
+            });
+            if (outcome.emailDelivered) {
+                sentCount += 1;
+                results.push({ id: alumni.id, email: alumni.email, status: "SENT" });
+            } else {
+                failedCount += 1;
+                results.push({
+                    id: alumni.id,
+                    email: alumni.email,
+                    status: "FAILED",
+                    error: outcome.warning
+                });
+            }
+        }
+
+        const statusCode = sentCount > 0 ? 200 : 500;
+        return res.status(statusCode).json({
+            success: sentCount > 0,
+            message:
+                failedCount === 0
+                    ? `Invitation sent to ${sentCount} alumni.`
+                    : `Sent to ${sentCount} alumni; ${failedCount} failed.`,
+            sentCount,
+            failedCount,
+            results
+        });
+    } catch (error) {
+        console.error("Bulk alumni invitation error:", error.message);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to send bulk invitations."
         });
     }
 };

@@ -15,6 +15,7 @@ export const getAdminDashboardAnalytics = async ({ batch = "" } = {}) => {
     const batchWhereAlloc = cleanBatch ? " AND pa.batch = ?" : "";
     const batchParamsAlloc = cleanBatch ? [cleanBatch] : [];
 
+    // Execute all independent analytics queries in parallel to minimize remote DB RTTs
     const [
         [studentCounts],
         [facultyCounts],
@@ -63,7 +64,8 @@ export const getAdminDashboardAnalytics = async ({ batch = "" } = {}) => {
                 SUM(CASE WHEN approval_status = 'PENDING_REVIEW' THEN 1 ELSE 0 END) AS pendingReview,
                 SUM(CASE WHEN approval_status = 'REJECTED' THEN 1 ELSE 0 END) AS rejected,
                 SUM(CASE WHEN approval_status = 'APPROVED' AND availability_status = 'AVAILABLE' THEN 1 ELSE 0 END) AS available
-             FROM project_ideas`
+             FROM project_ideas
+             WHERE deleted_at IS NULL`
         ),
         db.execute(
             `SELECT
@@ -93,6 +95,7 @@ export const getAdminDashboardAnalytics = async ({ batch = "" } = {}) => {
                 COUNT(*) AS count
              FROM project_ideas pi
              LEFT JOIN lookup_tags lt ON lt.id = pi.domain_id
+             WHERE pi.deleted_at IS NULL
              GROUP BY lt.label
              ORDER BY count DESC`
         ),
@@ -255,7 +258,9 @@ export const getFacultyDashboardAnalytics = async (facultyUserId) => {
     const [
         [profileRows],
         [allocRows],
+        [guidedRows],
         [concernRows],
+        [pendingConcernRows],
         [myIdeasRows],
         [recentAllocations]
     ] = await Promise.all([
@@ -280,10 +285,35 @@ export const getFacultyDashboardAnalytics = async (facultyUserId) => {
                 SUM(CASE WHEN status = 'ASSIGNED' THEN 1 ELSE 0 END) AS assigned,
                 SUM(CASE WHEN status = 'IN_PROGRESS' THEN 1 ELSE 0 END) AS inProgress,
                 SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed,
+                SUM(
+                    CASE WHEN YEAR(created_at) = YEAR(CURDATE())
+                              AND MONTH(created_at) = MONTH(CURDATE())
+                    THEN 1 ELSE 0 END
+                ) AS addedThisMonth,
+                MAX(batch) AS primaryBatch,
                 ROUND(AVG(progress_percent), 1) AS avgProgress
              FROM project_allocations
              WHERE faculty_id = ?`,
             [facultyUserId]
+        ),
+        db.execute(
+            `SELECT COUNT(DISTINCT guided_student_id) AS studentsGuided
+             FROM (
+                 SELECT pa.student_id AS guided_student_id
+                 FROM project_allocations pa
+                 WHERE pa.faculty_id = ?
+                   AND pa.target_type = 'STUDENT'
+                   AND pa.student_id IS NOT NULL
+                   AND pa.status IN ('PENDING_APPROVAL', 'ASSIGNED', 'IN_PROGRESS', 'COMPLETED')
+                 UNION
+                 SELECT tm.student_id AS guided_student_id
+                 FROM project_allocations pa
+                 INNER JOIN team_members tm ON tm.team_id = pa.team_id
+                 WHERE pa.faculty_id = ?
+                   AND pa.target_type = 'TEAM'
+                   AND pa.status IN ('PENDING_APPROVAL', 'ASSIGNED', 'IN_PROGRESS', 'COMPLETED')
+             ) guided`,
+            [facultyUserId, facultyUserId]
         ),
         db.execute(
             `SELECT
@@ -295,10 +325,26 @@ export const getFacultyDashboardAnalytics = async (facultyUserId) => {
         ),
         db.execute(
             `SELECT
+                sc.id,
+                sc.category,
+                sc.reason_summary AS reasonSummary,
+                sc.status,
+                sc.submitted_at AS submittedAt,
+                stu.name AS studentName
+             FROM student_concerns sc
+             INNER JOIN users stu ON stu.id = sc.student_id
+             WHERE sc.faculty_id = ?
+               AND sc.status IN ('PENDING_REVIEW', 'UNDER_DISCUSSION')
+             ORDER BY sc.submitted_at DESC, sc.id DESC
+             LIMIT 6`,
+            [facultyUserId]
+        ),
+        db.execute(
+            `SELECT
                 COUNT(*) AS total,
                 SUM(CASE WHEN approval_status = 'APPROVED' THEN 1 ELSE 0 END) AS approved
              FROM project_ideas
-             WHERE faculty_id = ?`,
+             WHERE faculty_id = ? AND deleted_at IS NULL`,
             [facultyUserId]
         ),
         db.execute(
@@ -318,7 +364,7 @@ export const getFacultyDashboardAnalytics = async (facultyUserId) => {
              LEFT JOIN users s ON s.id = pa.student_id
              WHERE pa.faculty_id = ?
              ORDER BY pa.created_at DESC, pa.id DESC
-             LIMIT 8`,
+             LIMIT 24`,
             [facultyUserId]
         )
     ]);
@@ -342,13 +388,17 @@ export const getFacultyDashboardAnalytics = async (facultyUserId) => {
             assigned: Number(allocRows[0]?.assigned || 0),
             inProgress: Number(allocRows[0]?.inProgress || 0),
             completed: Number(allocRows[0]?.completed || 0),
+            addedThisMonth: Number(allocRows[0]?.addedThisMonth || 0),
+            primaryBatch: allocRows[0]?.primaryBatch || "2025-27",
+            studentsGuided: Number(guidedRows[0]?.studentsGuided || 0),
             avgProgress: Number(allocRows[0]?.avgProgress || 0),
             openConcerns: Number(concernRows[0]?.openCount || 0),
             totalConcerns: Number(concernRows[0]?.total || 0),
             submittedIdeas: Number(myIdeasRows[0]?.total || 0),
             approvedIdeas: Number(myIdeasRows[0]?.approved || 0)
         },
-        recentAllocations
+        recentAllocations,
+        pendingConcernsList: pendingConcernRows
     };
 };
 

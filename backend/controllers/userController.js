@@ -1,21 +1,31 @@
 import ExcelJS from "exceljs";
+import fs from "fs";
+import path from "path";
 import { Readable } from "node:stream";
 import { db } from "../config/db.js";
-import { createUser } from "../services/userService.js";
+import { invalidateUserAuthCache } from "../middleware/authMiddleware.js";
+import { AVATAR_UPLOAD_DIR } from "../middleware/uploadMiddleware.js";
+import {
+    deleteCloudinaryImageByUrl,
+    uploadAvatarBuffer
+} from "../services/cloudinaryService.js";
+import { createUser, hashUserPassword } from "../services/userService.js";
 import { requestPasswordSetupOrReset } from "../services/passwordService.js";
+import { createBulkNotifications, createNotification } from "../services/notificationService.js";
 
 // Existing individual account creation - preserved.
 export const createInternalUser = async (req, res) => {
     let createdUser = null;
 
     try {
-        const { name, email, collegeId, role } = req.body;
+        const { name, email, collegeId, role, password } = req.body;
 
         createdUser = await createUser({
             name,
             email,
             collegeId,
             role,
+            password,
             createdBy: req.user.id
         });
 
@@ -40,6 +50,15 @@ export const createInternalUser = async (req, res) => {
                  max_supervision_limit=COALESCE(VALUES(max_supervision_limit), max_supervision_limit)`,
                 [createdUser.id, department || null, designation || null, roomNo || null, extensionNo || null, maxSupervisionLimit || null]
             );
+        }
+
+        if (createdUser.hasPassword) {
+            return res.status(201).json({
+                success: true,
+                emailDelivered: false,
+                message: "Account created and activated with the assigned password.",
+                user: createdUser
+            });
         }
 
         let emailDelivered = true;
@@ -546,6 +565,7 @@ export const updateDirectoryUser = async (req, res) => {
         mobile,
         alternateEmail,
         status,
+        password,
         batch,
         department,
         course,
@@ -567,7 +587,7 @@ export const updateDirectoryUser = async (req, res) => {
 
     try {
         const [existing] = await db.execute(
-            "SELECT id FROM users WHERE id = ? AND role = ?",
+            "SELECT id, password_hash AS passwordHash, account_status AS accountStatus FROM users WHERE id = ? AND role = ?",
             [id, role]
         );
 
@@ -582,6 +602,34 @@ export const updateDirectoryUser = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: "Invalid account status."
+            });
+        }
+
+        const hasNewPassword = typeof password === "string" && password.length > 0;
+        let nextPasswordHash = null;
+        if (hasNewPassword) {
+            try {
+                nextPasswordHash = await hashUserPassword(password);
+            } catch (pwError) {
+                return res.status(400).json({
+                    success: false,
+                    message: pwError.message
+                });
+            }
+        }
+
+        const effectiveHasPassword = hasNewPassword || Boolean(existing[0].passwordHash);
+        const targetStatus =
+            hasNewPassword &&
+            existing[0].accountStatus === "PENDING_ACTIVATION" &&
+            (!status || status === "PENDING_ACTIVATION")
+                ? "ACTIVE"
+                : status || null;
+
+        if (targetStatus === "ACTIVE" && !effectiveHasPassword) {
+            return res.status(400).json({
+                success: false,
+                message: "Cannot mark account Active before a password is set. Enter an initial password or have the user set one via Forgot Password."
             });
         }
 
@@ -603,6 +651,7 @@ export const updateDirectoryUser = async (req, res) => {
             `UPDATE users SET name = COALESCE(?, name), email = COALESCE(?, email),
              college_id = COALESCE(?, college_id), mobile = COALESCE(?, mobile),
              alternate_email = COALESCE(?, alternate_email),
+             password_hash = COALESCE(?, password_hash),
              account_status = COALESCE(?, account_status),
              section = COALESCE(?, section) WHERE id = ?`,
             [
@@ -611,7 +660,8 @@ export const updateDirectoryUser = async (req, res) => {
                 collegeId?.trim() || null,
                 mobile ?? null,
                 alternateEmail ?? null,
-                status || null,
+                nextPasswordHash,
+                targetStatus,
                 role === "STUDENT" ? (section ?? null) : null,
                 id
             ]
@@ -635,6 +685,8 @@ export const updateDirectoryUser = async (req, res) => {
             );
         }
 
+        invalidateUserAuthCache(id);
+
         res.json({
             success: true,
             message: "Directory record updated."
@@ -653,9 +705,76 @@ export const updateDirectoryUser = async (req, res) => {
 
 export const getMyProfile = async (req, res) => {
     try {
+        if (req.user.role === "FACULTY") {
+            const [[rows], [loadRows], [guidedRows]] = await Promise.all([
+                db.execute(
+                    `SELECT u.id, u.name, u.email, u.college_id AS collegeId, u.mobile,
+                            u.alternate_email AS alternateEmail, u.avatar_url AS avatarUrl,
+                            u.role, u.account_status AS accountStatus,
+                            COALESCE(fp.department, 'MCA Department') AS department,
+                            fp.designation,
+                            fp.room_no AS roomNo,
+                            fp.extension_no AS extensionNo,
+                            COALESCE(fp.max_supervision_limit, 10) AS maxSupervisionLimit
+                     FROM users u
+                     LEFT JOIN faculty_profiles fp ON fp.user_id = u.id
+                     WHERE u.id = ? LIMIT 1`,
+                    [req.user.id]
+                ),
+                db.execute(
+                    `SELECT
+                        COUNT(CASE WHEN status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS') THEN 1 END) AS activeSupervisions,
+                        COUNT(CASE WHEN status = 'COMPLETED' THEN 1 END) AS completedSupervisions
+                     FROM project_allocations
+                     WHERE faculty_id = ?`,
+                    [req.user.id]
+                ),
+                db.execute(
+                    `SELECT COUNT(DISTINCT guided_student_id) AS guidedStudents
+                     FROM (
+                         SELECT pa.student_id AS guided_student_id
+                         FROM project_allocations pa
+                         WHERE pa.faculty_id = ?
+                           AND pa.target_type = 'STUDENT'
+                           AND pa.student_id IS NOT NULL
+                           AND pa.status IN ('PENDING_APPROVAL', 'ASSIGNED', 'IN_PROGRESS', 'COMPLETED')
+                         UNION
+                         SELECT tm.student_id AS guided_student_id
+                         FROM project_allocations pa
+                         INNER JOIN team_members tm ON tm.team_id = pa.team_id
+                         WHERE pa.faculty_id = ?
+                           AND pa.target_type = 'TEAM'
+                           AND pa.status IN ('PENDING_APPROVAL', 'ASSIGNED', 'IN_PROGRESS', 'COMPLETED')
+                     ) guided`,
+                    [req.user.id, req.user.id]
+                )
+            ]);
+
+            if (!rows.length) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Profile not found."
+                });
+            }
+
+            const profile = {
+                ...rows[0],
+                maxSupervisionLimit: Number(rows[0].maxSupervisionLimit || 10),
+                activeSupervisions: Number(loadRows[0]?.activeSupervisions || 0),
+                completedSupervisions: Number(loadRows[0]?.completedSupervisions || 0),
+                guidedStudents: Number(guidedRows[0]?.guidedStudents || 0)
+            };
+
+            return res.json({
+                success: true,
+                profile
+            });
+        }
+
         const [rows] = await db.execute(
             `SELECT u.id, u.name, u.email, u.college_id AS collegeId, u.mobile,
-                    u.alternate_email AS alternateEmail, u.avatar_url AS avatarUrl, u.role,
+                    u.alternate_email AS alternateEmail, u.avatar_url AS avatarUrl,
+                    u.role, u.account_status AS accountStatus,
                     sp.batch, sp.department, sp.course, sp.semester,
                     sp.excel_synced_at AS excelSyncedAt,
                     f.name AS assignedFacultyName,
@@ -681,32 +800,36 @@ export const getMyProfile = async (req, res) => {
 
         const profile = rows[0];
 
-        if (profile.teamId) {
-            const [members] = await db.execute(
-                `SELECT u.id, u.name, u.college_id AS collegeId,
-                       (u.id = (SELECT leader_student_id FROM teams WHERE id = ?)) AS isLeader
-                 FROM team_members tm JOIN users u ON u.id = tm.student_id
-                 WHERE tm.team_id = ? ORDER BY u.name`,
-                [profile.teamId, profile.teamId]
-            );
+        const membersPromise = profile.teamId
+            ? db.execute(
+                  `SELECT u.id, u.name, u.college_id AS collegeId,
+                         (u.id = (SELECT leader_student_id FROM teams WHERE id = ?)) AS isLeader
+                   FROM team_members tm JOIN users u ON u.id = tm.student_id
+                   WHERE tm.team_id = ? ORDER BY u.name`,
+                  [profile.teamId, profile.teamId]
+              )
+            : Promise.resolve([[]]);
 
-            profile.teamMembers = members;
-            profile.isTeamLeader = Number(profile.leaderStudentId) === Number(req.user.id);
-        } else {
-            profile.teamMembers = [];
-        }
-
-        const [allocation] = await db.execute(
+        const allocationPromise = db.execute(
             `SELECT pa.allocation_code AS allocationCode, pa.status AS projectStatus,
                     pa.allocation_type AS allocationType, pi.title AS projectTitle,
                     pi.project_code AS projectId
              FROM project_allocations pa JOIN project_ideas pi ON pi.id = pa.project_id
              WHERE (pa.student_id = ? OR pa.team_id = ?)
-               AND pa.status IN ('ASSIGNED','PENDING_APPROVAL','IN_PROGRESS')
+               AND pa.status IN ('ASSIGNED','PENDING_APPROVAL','IN_PROGRESS','COMPLETED')
              ORDER BY pa.created_at DESC LIMIT 1`,
             [req.user.id, profile.teamId || -1]
         );
 
+        const [[members], [allocation]] = await Promise.all([
+            membersPromise,
+            allocationPromise
+        ]);
+
+        profile.teamMembers = members;
+        profile.isTeamLeader = profile.teamId
+            ? Number(profile.leaderStudentId) === Number(req.user.id)
+            : false;
         profile.project = allocation[0] || null;
         delete profile.leaderStudentId;
 
@@ -726,8 +849,23 @@ export const getMyProfile = async (req, res) => {
 };
 
 
+/**
+ * Best-effort cleanup of a previous avatar from Cloudinary or legacy local storage.
+ */
+const cleanupPreviousAvatar = async (previousUrl) => {
+    if (!previousUrl) return;
+    if (previousUrl.startsWith("/uploads/avatars/")) {
+        const oldFilePath = path.join(AVATAR_UPLOAD_DIR, path.basename(previousUrl));
+        if (fs.existsSync(oldFilePath)) {
+            fs.unlink(oldFilePath, () => {});
+        }
+        return;
+    }
+    await deleteCloudinaryImageByUrl(previousUrl);
+};
+
 export const updateMyProfile = async (req, res) => {
-    const { name, mobile, alternateEmail } = req.body;
+    const { name, mobile, alternateEmail, avatarUrl } = req.body;
 
     if (!name || !String(name).trim()) {
         return res.status(400).json({
@@ -742,6 +880,13 @@ export const updateMyProfile = async (req, res) => {
         alternateEmail == null || !String(alternateEmail).trim()
             ? null
             : String(alternateEmail).trim().toLowerCase();
+
+    const normalizedAvatarUrl =
+        avatarUrl === undefined
+            ? undefined
+            : avatarUrl == null || !String(avatarUrl).trim()
+              ? null
+              : String(avatarUrl).trim();
 
     if (String(name).trim().length > 150) {
         return res.status(400).json({
@@ -768,11 +913,47 @@ export const updateMyProfile = async (req, res) => {
         });
     }
 
+    if (
+        normalizedAvatarUrl &&
+        (!/^https?:\/\/.+/i.test(normalizedAvatarUrl) || normalizedAvatarUrl.length > 500)
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Please provide a valid http(s) image URL (max 500 characters)."
+        });
+    }
+
     try {
-        await db.execute(
-            "UPDATE users SET name = ?, mobile = ?, alternate_email = ? WHERE id = ?",
-            [String(name).trim(), normalizedMobile || null, normalizedAlternateEmail, req.user.id]
-        );
+        let previousUrl = "";
+        if (normalizedAvatarUrl !== undefined) {
+            const [existing] = await db.execute(
+                "SELECT avatar_url FROM users WHERE id = ? LIMIT 1",
+                [req.user.id]
+            );
+            previousUrl = existing[0]?.avatar_url || "";
+
+            await db.execute(
+                "UPDATE users SET name = ?, mobile = ?, alternate_email = ?, avatar_url = ? WHERE id = ?",
+                [
+                    String(name).trim(),
+                    normalizedMobile || null,
+                    normalizedAlternateEmail,
+                    normalizedAvatarUrl,
+                    req.user.id
+                ]
+            );
+
+            if (previousUrl && previousUrl !== normalizedAvatarUrl) {
+                await cleanupPreviousAvatar(previousUrl);
+            }
+        } else {
+            await db.execute(
+                "UPDATE users SET name = ?, mobile = ?, alternate_email = ? WHERE id = ?",
+                [String(name).trim(), normalizedMobile || null, normalizedAlternateEmail, req.user.id]
+            );
+        }
+
+        invalidateUserAuthCache(req.user.id);
 
         res.json({
             success: true,
@@ -783,6 +964,53 @@ export const updateMyProfile = async (req, res) => {
         res.status(500).json({
             success: false,
             message: "Unable to update profile."
+        });
+    }
+};
+
+export const uploadMyAvatar = async (req, res) => {
+    if (!req.file?.buffer) {
+        return res.status(400).json({
+            success: false,
+            message: "Please select an image file from your gallery or folder."
+        });
+    }
+
+    try {
+        const [existing] = await db.execute(
+            "SELECT avatar_url FROM users WHERE id = ? LIMIT 1",
+            [req.user.id]
+        );
+        const previousUrl = existing[0]?.avatar_url || "";
+
+        const uploaded = await uploadAvatarBuffer({
+            buffer: req.file.buffer,
+            userId: req.user.id
+        });
+        const nextAvatarUrl = uploaded.url;
+
+        await db.execute(
+            "UPDATE users SET avatar_url = ? WHERE id = ?",
+            [nextAvatarUrl, req.user.id]
+        );
+
+        await cleanupPreviousAvatar(previousUrl);
+        invalidateUserAuthCache(req.user.id);
+
+        return res.status(200).json({
+            success: true,
+            message: "Profile photo updated successfully.",
+            avatarUrl: nextAvatarUrl
+        });
+    } catch (error) {
+        console.error("Avatar upload error:", error.message);
+        const status = Number(error.statusCode) || 500;
+        return res.status(status).json({
+            success: false,
+            message:
+                status < 500 || status === 503
+                    ? error.message
+                    : "Unable to save profile photo to Cloudinary."
         });
     }
 };
@@ -950,6 +1178,13 @@ export const createTeam = async (req, res) => {
             );
         }
 
+        await createBulkNotifications(
+            ids,
+            "Added to Project Team",
+            `You were added to team "${teamName.trim()}" (${teamCode.trim()}).`,
+            connection
+        );
+
         await connection.commit();
 
         res.status(201).json({
@@ -1006,7 +1241,7 @@ export const addTeamMembers = async (req, res) => {
         await connection.beginTransaction();
 
         const [team] = await connection.execute(
-            "SELECT id, batch FROM teams WHERE id = ? FOR UPDATE",
+            "SELECT id, team_name, team_code, batch FROM teams WHERE id = ? FOR UPDATE",
             [teamId]
         );
 
@@ -1058,6 +1293,13 @@ export const addTeamMembers = async (req, res) => {
             );
         }
 
+        await createBulkNotifications(
+            memberIds,
+            "Added to Project Team",
+            `You were added to team "${team[0].team_name}" (${team[0].team_code}).`,
+            connection
+        );
+
         await connection.commit();
 
         res.json({
@@ -1093,7 +1335,7 @@ export const removeTeamMember = async (req, res) => {
         }
 
         const [teams] = await db.execute(
-            "SELECT leader_student_id FROM teams WHERE id = ?",
+            "SELECT leader_student_id, team_name, team_code FROM teams WHERE id = ?",
             [teamId]
         );
 
@@ -1121,6 +1363,16 @@ export const removeTeamMember = async (req, res) => {
                 success: false,
                 message: "Team membership not found."
             });
+        }
+
+        try {
+            await createNotification(
+                studentId,
+                "Team Membership Changed",
+                `You were removed from team "${teams[0].team_name}" (${teams[0].team_code}).`
+            );
+        } catch (notifErr) {
+            console.error("Team removal notification failed:", notifErr.message);
         }
 
         res.json({

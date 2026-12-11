@@ -150,9 +150,10 @@ function FacultyConcerns() {
     }, []);
 
     useEffect(() => {
-        const timer = setTimeout(fetchQueue, 200);
+        const delayMs = search ? 200 : 0;
+        const timer = setTimeout(fetchQueue, delayMs);
         return () => clearTimeout(timer);
-    }, [fetchQueue]);
+    }, [fetchQueue, search]);
 
     const handleReviewDecision = async (concernId, decision) => {
         try {
@@ -543,18 +544,23 @@ function FacultyConcerns() {
                                                         </>
                                                     )}
 
-                                                    {concern.status === "APPROVED" && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() =>
-                                                                openReassignModal(concern)
-                                                            }
-                                                            className="inline-flex items-center gap-1 rounded-lg bg-[#0A4FD8] px-2.5 py-1 text-xs font-semibold text-white hover:brightness-110"
-                                                        >
-                                                            <ArrowLeftRight size={13} />
-                                                            Change Project
-                                                        </button>
-                                                    )}
+                                                    {concern.status === "APPROVED" &&
+                                                        (concern.allocationStatus === "CHANGED" ? (
+                                                            <span className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">
+                                                                Reassigned
+                                                            </span>
+                                                        ) : (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    openReassignModal(concern)
+                                                                }
+                                                                className="inline-flex items-center gap-1 rounded-lg bg-[#0A4FD8] px-2.5 py-1 text-xs font-semibold text-white hover:brightness-110"
+                                                            >
+                                                                <ArrowLeftRight size={13} />
+                                                                Change Project
+                                                            </button>
+                                                        ))}
                                                 </div>
                                             </td>
                                         </tr>

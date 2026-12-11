@@ -179,6 +179,182 @@ const runMigrations = async () => {
             console.log(`Upgraded ${allocRows.length} allocation(s) to ${MILESTONE_STAGES.length}-stage milestone schedule.`);
         }
 
+        const studentTeamsMigrationPath = path.resolve(
+            __dirname,
+            "../db/migrations/004_student_teams_and_ideas.sql"
+        );
+        await connection.query(await fs.readFile(studentTeamsMigrationPath, "utf8"));
+
+        const [teamNameIndex] = await connection.query(
+            `SELECT 1 FROM information_schema.statistics
+             WHERE table_schema = ? AND table_name = 'teams' AND index_name = 'uq_teams_name' LIMIT 1`,
+            [dbName]
+        );
+        if (!teamNameIndex.length) {
+            const [dupNames] = await connection.query(
+                `SELECT team_name FROM teams GROUP BY team_name HAVING COUNT(*) > 1 LIMIT 1`
+            );
+            if (!dupNames.length) {
+                await connection.query(
+                    `ALTER TABLE teams ADD UNIQUE KEY uq_teams_name (team_name)`
+                );
+            }
+        }
+
+        const [inviteExpiryCol] = await connection.query(
+            `SELECT 1 FROM information_schema.columns
+             WHERE table_schema = ? AND table_name = 'system_settings' AND column_name = 'team_invitation_expiry_hours' LIMIT 1`,
+            [dbName]
+        );
+        if (!inviteExpiryCol.length) {
+            await connection.query(
+                `ALTER TABLE system_settings ADD COLUMN team_invitation_expiry_hours INT NOT NULL DEFAULT 72 AFTER max_team_size`
+            );
+        }
+
+        // Extend project_ideas for direct student submissions visible in Browse Projects
+        const [contribCol] = await connection.query(
+            `SELECT COLUMN_TYPE AS columnType
+             FROM information_schema.columns
+             WHERE table_schema = ? AND table_name = 'project_ideas' AND column_name = 'contributor_type' LIMIT 1`,
+            [dbName]
+        );
+        if (contribCol.length && !String(contribCol[0].columnType || "").includes("STUDENT")) {
+            await connection.query(
+                `ALTER TABLE project_ideas MODIFY COLUMN contributor_type ENUM('ALUMNI', 'FACULTY', 'ADMIN', 'STUDENT') NOT NULL`
+            );
+        }
+
+        const addColumnIfMissing = async (tableName, columnName, ddl) => {
+            const [cols] = await connection.query(
+                `SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = ? AND table_name = ? AND column_name = ? LIMIT 1`,
+                [dbName, tableName, columnName]
+            );
+            if (!cols.length) {
+                await connection.query(`ALTER TABLE ${tableName} ADD COLUMN ${ddl}`);
+            }
+        };
+
+        const addFkIfMissing = async (tableName, constraintName, ddl) => {
+            const [fks] = await connection.query(
+                `SELECT 1 FROM information_schema.table_constraints
+                 WHERE table_schema = ? AND table_name = ? AND constraint_name = ? LIMIT 1`,
+                [dbName, tableName, constraintName]
+            );
+            if (!fks.length) {
+                await connection.query(`ALTER TABLE ${tableName} ADD CONSTRAINT ${constraintName} ${ddl}`);
+            }
+        };
+
+        await addColumnIfMissing("project_ideas", "student_id", "student_id BIGINT NULL AFTER faculty_id");
+        await addColumnIfMissing("project_ideas", "problem_statement", "problem_statement TEXT NULL AFTER description");
+        await addColumnIfMissing("project_ideas", "proposed_solution", "proposed_solution TEXT NULL AFTER problem_statement");
+        await addColumnIfMissing("project_ideas", "expected_outcome", "expected_outcome TEXT NULL AFTER proposed_solution");
+        await addColumnIfMissing("project_ideas", "deleted_at", "deleted_at DATETIME NULL");
+        await addColumnIfMissing("project_ideas", "deleted_by_user_id", "deleted_by_user_id BIGINT NULL AFTER deleted_at");
+        await addColumnIfMissing("student_project_ideas", "project_id", "project_id BIGINT NULL AFTER student_id");
+        await addColumnIfMissing("student_project_ideas", "category_id", "category_id INT NULL AFTER project_id");
+        await addColumnIfMissing("student_project_ideas", "sdg_id", "sdg_id INT NULL AFTER category_id");
+        await addColumnIfMissing("student_project_ideas", "domain_id", "domain_id INT NULL AFTER sdg_id");
+        for (const colName of ["category_id", "sdg_id", "domain_id"]) {
+            const [colInfo] = await connection.query(
+                `SELECT DATA_TYPE AS dataType
+                 FROM information_schema.columns
+                 WHERE table_schema = ? AND table_name = 'student_project_ideas' AND column_name = ? LIMIT 1`,
+                [dbName, colName]
+            );
+            if (colInfo[0] && String(colInfo[0].dataType).toLowerCase() !== "int") {
+                await connection.query(
+                    `ALTER TABLE student_project_ideas MODIFY COLUMN ${colName} INT NULL`
+                );
+            }
+        }
+        await addColumnIfMissing(
+            "student_project_ideas",
+            "difficulty",
+            "difficulty ENUM('EASY', 'INTERMEDIATE', 'ADVANCED') NOT NULL DEFAULT 'INTERMEDIATE' AFTER domain_id"
+        );
+
+        await addFkIfMissing(
+            "project_ideas",
+            "fk_pi_student",
+            "FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE SET NULL"
+        );
+        await addFkIfMissing(
+            "project_ideas",
+            "fk_pi_deleted_by",
+            "FOREIGN KEY (deleted_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+        );
+        await addFkIfMissing(
+            "student_project_ideas",
+            "fk_spi_project",
+            "FOREIGN KEY (project_id) REFERENCES project_ideas(id) ON DELETE SET NULL"
+        );
+        await addFkIfMissing(
+            "student_project_ideas",
+            "fk_spi_category",
+            "FOREIGN KEY (category_id) REFERENCES lookup_tags(id) ON DELETE SET NULL"
+        );
+        await addFkIfMissing(
+            "student_project_ideas",
+            "fk_spi_sdg",
+            "FOREIGN KEY (sdg_id) REFERENCES lookup_tags(id) ON DELETE SET NULL"
+        );
+        await addFkIfMissing(
+            "student_project_ideas",
+            "fk_spi_domain",
+            "FOREIGN KEY (domain_id) REFERENCES lookup_tags(id) ON DELETE SET NULL"
+        );
+
+        // Backfill any pre-existing active student_project_ideas rows into project_ideas so they appear in Browse Projects
+        const [unlinkedIdeas] = await connection.query(
+            `SELECT id, idea_code, student_id, title, description, problem_statement, proposed_solution, technology_stack, expected_outcome, created_at
+             FROM student_project_ideas
+             WHERE deleted_at IS NULL AND project_id IS NULL`
+        );
+        for (const idea of unlinkedIdeas) {
+            const [existingProj] = await connection.query(
+                `SELECT id FROM project_ideas WHERE project_code = ? LIMIT 1`,
+                [idea.idea_code]
+            );
+            let linkedProjectId = existingProj[0]?.id || null;
+            if (!linkedProjectId) {
+                const [ins] = await connection.query(
+                    `INSERT INTO project_ideas
+                        (project_code, title, description, problem_statement, proposed_solution, expected_outcome,
+                         contributor_type, student_id, difficulty, approval_status, availability_status, allow_multiple_teams, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, 'STUDENT', ?, 'INTERMEDIATE', 'APPROVED', 'AVAILABLE', FALSE, ?)`,
+                    [
+                        idea.idea_code,
+                        idea.title,
+                        idea.description,
+                        idea.problem_statement,
+                        idea.proposed_solution,
+                        idea.expected_outcome,
+                        idea.student_id,
+                        idea.created_at
+                    ]
+                );
+                linkedProjectId = ins.insertId;
+            }
+            const tags = String(idea.technology_stack || "")
+                .split(",")
+                .map((t) => t.trim().slice(0, 50))
+                .filter(Boolean)
+                .slice(0, 15);
+            for (const tag of [...new Set(tags)]) {
+                await connection.query(
+                    `INSERT IGNORE INTO project_tech_tags (project_id, tech_name) VALUES (?, ?)`,
+                    [linkedProjectId, tag]
+                );
+            }
+            await connection.query(
+                `UPDATE student_project_ideas SET project_id = ? WHERE id = ?`,
+                [linkedProjectId, idea.id]
+            );
+        }
+
         const [tables] = await connection.query("SHOW TABLES");
         const tableNames = tables.map((row) => Object.values(row)[0]);
         console.log(`Migration succeeded on '${dbName}'. Tables (${tableNames.length}):`);

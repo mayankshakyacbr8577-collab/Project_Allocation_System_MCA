@@ -1,9 +1,25 @@
 
+import bcrypt from "bcryptjs";
 import { db } from "../config/db.js";
 
 
 // Admin can create Admin, Faculty and Student accounts.
 const ALLOWED_ROLES = ["ADMIN", "FACULTY", "STUDENT"];
+
+/**
+ * Validates and hashes a plain-text user password using bcrypt.
+ */
+export const hashUserPassword = async (password) => {
+    if (
+        typeof password !== "string" ||
+        password.length < 8 ||
+        Buffer.byteLength(password, "utf8") > 72
+    ) {
+        throw new Error("Password must be at least 8 characters and no more than 72 bytes.");
+    }
+
+    return bcrypt.hash(password, 12);
+};
 
 export const createUser = async ({
     name,
@@ -11,6 +27,7 @@ export const createUser = async ({
     collegeId,
     role,
     section = null,
+    password = "",
     createdBy = null
 }) => {
     if (!name || !email || !collegeId || !role) {
@@ -41,17 +58,23 @@ export const createUser = async ({
         throw new Error("Section cannot exceed 50 characters.");
     }
 
+    const hasInitialPassword = typeof password === "string" && password.length > 0;
+    const passwordHash = hasInitialPassword ? await hashUserPassword(password) : null;
+    const accountStatus = hasInitialPassword ? "ACTIVE" : "PENDING_ACTIVATION";
+
     try {
         const [result] = await db.execute(
             `INSERT INTO users
                 (name, email, college_id, password_hash, role,
                  account_status, section, created_by)
-             VALUES (?, ?, ?, NULL, ?, 'PENDING_ACTIVATION', ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 normalizedName,
                 normalizedEmail,
                 normalizedCollegeId,
+                passwordHash,
                 normalizedRole,
+                accountStatus,
                 normalizedRole === "STUDENT" ? normalizedSection : null,
                 createdBy
             ]
@@ -64,7 +87,8 @@ export const createUser = async ({
             collegeId: normalizedCollegeId,
             role: normalizedRole,
             section: normalizedRole === "STUDENT" ? normalizedSection : null,
-            accountStatus: "PENDING_ACTIVATION"
+            accountStatus,
+            hasPassword: hasInitialPassword
         };
 
     } catch (error) {

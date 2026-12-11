@@ -3,7 +3,7 @@ import { Download, Plus, Search, Upload, Users, X, RefreshCw } from "lucide-reac
 import { createDirectoryUser, getDirectory, importDirectory, updateDirectoryUser, exportDirectory } from "../../services/directoryService";
 import formatStatusLabel from "../../utils/formatLabel";
 
-const emptyForm = { name: "", email: "", collegeId: "", mobile: "", batch: "2025-27", department: "MCA Department", course: "MCA", semester: "3", section: "", designation: "", assignedFacultyId: "", status: "ACTIVE" };
+const emptyForm = { name: "", email: "", collegeId: "", mobile: "", password: "", batch: "2025-27", department: "MCA Department", course: "MCA", semester: "3", section: "", designation: "", assignedFacultyId: "", status: "ACTIVE" };
 
 export default function DirectoryManagement({ role }) {
     const isStudent = role === "STUDENT";
@@ -73,6 +73,7 @@ export default function DirectoryManagement({ role }) {
         setForm({
             ...emptyForm,
             ...row,
+            password: "",
             department: row.department || row.facultyDepartment || emptyForm.department,
             collegeId: row.collegeId || "",
             assignedFacultyId: row.assignedFacultyId ? String(row.assignedFacultyId) : "",
@@ -83,9 +84,14 @@ export default function DirectoryManagement({ role }) {
     const submit = async (e) => {
         e.preventDefault(); setSaving(true); setNotice(""); setError("");
         try {
-            if (editing) await updateDirectoryUser(role, editing.id, form);
-            else await createDirectoryUser({ ...form, role });
-            setNotice(editing ? "Record updated successfully." : "Account created. Activation email will be sent if email service is configured.");
+            let noticeMsg = "Record updated successfully.";
+            if (editing) {
+                await updateDirectoryUser(role, editing.id, form);
+            } else {
+                const res = await createDirectoryUser({ ...form, role });
+                noticeMsg = res?.message || "Account created.";
+            }
+            setNotice(noticeMsg);
             setModal(false); await load();
         } catch (e) { setError(e.response?.data?.message || "Unable to save record."); }
         finally { setSaving(false); }
@@ -180,8 +186,9 @@ export default function DirectoryManagement({ role }) {
                     {[["Full name","name"],["Email address","email"],["College ID","collegeId"],["Mobile number","mobile"]].map(([label,key])=><label key={key} className="text-sm font-medium text-slate-700">{label}<input required={["name","email","collegeId"].includes(key)} type={key==="email"?"email":"text"} value={form[key]||""} onChange={e=>setForm({...form,[key]:e.target.value})} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-blue-400"/></label>)}
                     {isStudent ? <>{[["Batch","batch"],["Semester","semester"],["Section","section"],["Department","department"],["Course","course"]].map(([label,key])=><label key={key} className="text-sm font-medium text-slate-700">{label}<input value={form[key]||""} onChange={e=>setForm({...form,[key]:e.target.value})} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-blue-400"/></label>)}<label className="text-sm font-medium text-slate-700">Assigned faculty mentor<select value={form.assignedFacultyId||""} onChange={e=>setForm({...form,assignedFacultyId:e.target.value})} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 outline-none focus:border-blue-400"><option value="">No faculty assigned</option>{facultyOptions.map(f=><option key={f.id} value={f.id}>{f.name} ({f.designation||"Faculty"})</option>)}</select></label></> : <>{[["Department","department"],["Designation","designation"],["Room number","roomNo"],["Extension","extensionNo"]].map(([label,key])=><label key={key} className="text-sm font-medium text-slate-700">{label}<input value={form[key]||""} onChange={e=>setForm({...form,[key]:e.target.value})} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-blue-400"/></label>)}</>}
                     {editing && <label className="text-sm font-medium text-slate-700">Account status<select value={form.status} onChange={e=>setForm({...form,status:e.target.value})} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5"><option value="ACTIVE">Active</option><option value="ON_LEAVE">On Leave</option><option value="INACTIVE">Inactive</option><option value="PENDING_ACTIVATION">Pending Activation</option></select></label>}
+                    <label className="text-sm font-medium text-slate-700 sm:col-span-2">{editing ? "Set / reset password (optional)" : "Initial password (optional)"}<input type="password" minLength={8} maxLength={72} autoComplete="new-password" placeholder={editing ? "Leave blank to keep existing password (min 8 chars to set/reset)" : "Leave blank to send email activation link (min 8 chars to activate immediately)"} value={form.password||""} onChange={e=>{ const pw=e.target.value; setForm((prev)=>({...prev,password:pw,status:editing && prev.status==="PENDING_ACTIVATION" && pw ? "ACTIVE" : prev.status})); }} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-blue-400"/></label>
                 </div>
-                {!editing && <p className="mt-4 rounded-xl bg-blue-50 p-3 text-xs text-blue-800">A user account will be provisioned through the existing authentication service. The user can activate it using the email link.</p>}
+                {!editing && <p className="mt-4 rounded-xl bg-blue-50 p-3 text-xs text-blue-800">{form.password ? "Entering an initial password activates this account immediately so the user can sign in right away." : "Leave password blank to keep Pending Activation and send an email activation link."}</p>}
                 <div className="mt-6 flex justify-end gap-3"><button type="button" onClick={()=>setModal(false)} className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold">Cancel</button><button disabled={saving} className="rounded-xl bg-[#23418F] px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-60">{saving?"Saving…":"Save record"}</button></div>
             </form>
         </div>}

@@ -20,6 +20,15 @@ export const importDirectory = async (role, file) => {
 
 export const getMyProfile = async () => (await api.get("/users/profile/me")).data;
 export const updateMyProfile = async (payload) => (await api.put("/users/profile/me", payload)).data;
+export const uploadMyAvatar = async (file) => {
+    const data = new FormData();
+    data.append("avatar", file);
+    return (
+        await api.post("/users/profile/me/avatar", data, {
+            headers: { "Content-Type": "multipart/form-data" }
+        })
+    ).data;
+};
 export const getTeams = async () => (await api.get("/users/teams")).data;
 export const createTeam = async (payload) => (await api.post("/users/teams", payload)).data;
 export const addTeamMembers = async (teamId, memberIds) =>

@@ -30,6 +30,7 @@ function SystemSettings() {
         project_coordinator: "",
         selection_deadline: "",
         max_team_size: 4,
+        team_invitation_expiry_hours: 72,
         allow_student_self_selection: true,
         require_faculty_approval: false,
     });
@@ -66,6 +67,8 @@ function SystemSettings() {
                         selection_deadline:
                             settingsRes.settings.selection_deadline || "",
                         max_team_size: settingsRes.settings.max_team_size || 4,
+                        team_invitation_expiry_hours:
+                            settingsRes.settings.team_invitation_expiry_hours || 72,
                         allow_student_self_selection: Boolean(
                             settingsRes.settings.allow_student_self_selection
                         ),
@@ -99,6 +102,9 @@ function SystemSettings() {
             const res = await updateSystemSettings({
                 ...settingsForm,
                 max_team_size: Number(settingsForm.max_team_size),
+                team_invitation_expiry_hours: Number(
+                    settingsForm.team_invitation_expiry_hours || 72
+                ),
             });
             setFeedback({
                 type: "success",
@@ -333,6 +339,26 @@ function SystemSettings() {
                                     setSettingsForm({
                                         ...settingsForm,
                                         max_team_size: e.target.value,
+                                    })
+                                }
+                                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#23418F]"
+                                required
+                            />
+                        </div>
+
+                        <div>
+                            <label className="mb-1 block text-xs font-semibold text-slate-700">
+                                Team Invitation Expiry (Hours)
+                            </label>
+                            <input
+                                type="number"
+                                min={1}
+                                max={720}
+                                value={settingsForm.team_invitation_expiry_hours}
+                                onChange={(e) =>
+                                    setSettingsForm({
+                                        ...settingsForm,
+                                        team_invitation_expiry_hours: e.target.value,
                                     })
                                 }
                                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#23418F]"

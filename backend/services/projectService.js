@@ -26,28 +26,37 @@
 //   getLookupTags()
 
 import { db } from "../config/db.js";
+import { createNotification } from "./notificationService.js";
 
 const PROJECT_SELECT = `
     p.id,
     p.project_code,
     p.title,
     p.description,
+    p.problem_statement,
+    p.proposed_solution,
+    p.expected_outcome,
+    p.expected_outcome AS expected_outcomes,
     p.contributor_type,
     CASE
         WHEN p.contributor_type = 'FACULTY' THEN p.faculty_id
         WHEN p.contributor_type = 'ALUMNI' THEN p.alumni_id
+        WHEN p.contributor_type = 'STUDENT' THEN p.student_id
         ELSE NULL
     END AS contributor_id,
     COALESCE(
         fu.name,
         au.name,
+        su.name,
         CASE WHEN p.contributor_type = 'ADMIN' THEN 'Department Admin' ELSE NULL END
     ) AS contributor_name,
     p.faculty_id,
     p.alumni_id,
+    p.student_id,
     p.category_id,
     cat.label AS category_name,
     p.sdg_id,
+    sdg.code AS sdg_code,
     sdg.label AS sdg_name,
     p.domain_id,
     dom.label AS domain_name,
@@ -67,6 +76,9 @@ const PROJECT_FROM = `
     LEFT JOIN alumni au
         ON au.id = p.alumni_id
        AND p.contributor_type = 'ALUMNI'
+    LEFT JOIN users su
+        ON su.id = p.student_id
+       AND p.contributor_type = 'STUDENT'
     LEFT JOIN lookup_tags cat
         ON cat.id = p.category_id
        AND cat.tag_type = 'CATEGORY'
@@ -82,7 +94,7 @@ const PROJECT_FROM = `
 // Validation helpers (manual — repo has no validation library)
 // ---------------------------------------------------------------------------
 
-const CONTRIBUTOR_TYPES = ["ADMIN", "FACULTY", "ALUMNI"];
+const CONTRIBUTOR_TYPES = ["ADMIN", "FACULTY", "ALUMNI", "STUDENT"];
 const DIFFICULTIES = ["EASY", "INTERMEDIATE", "ADVANCED"];
 const APPROVAL_STATUSES = ["PENDING_REVIEW", "APPROVED", "REJECTED"];
 const AVAILABILITY_STATUSES = ["AVAILABLE", "FACULTY_ASSIGNED", "SELECTED"];
@@ -117,7 +129,7 @@ const normalizeTags = (tags) => {
     return result;
 };
 
-const resolveOrCreateDomainId = async (connection, domainId, customDomain) => {
+export const resolveOrCreateDomainId = async (connection, domainId, customDomain) => {
     const cleanCustom = customDomain ? String(customDomain).trim().slice(0, 100) : "";
     if (cleanCustom && (domainId === "OTHER" || !domainId)) {
         const baseCode = cleanCustom
@@ -387,7 +399,7 @@ export const listProjects = async ({
     const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
     const offset = (safePage - 1) * safeLimit;
 
-    const where = [];
+    const where = ["p.deleted_at IS NULL"];
     const params = [];
 
     // Students only ever see approved projects.
@@ -476,7 +488,7 @@ export const getProjectById = async (id) => {
     const [rows] = await db.execute(
         `SELECT ${PROJECT_SELECT}
          ${PROJECT_FROM}
-         WHERE p.id = ?
+         WHERE p.id = ? AND p.deleted_at IS NULL
          LIMIT 1`,
         [Number(id)]
     );
@@ -597,7 +609,7 @@ export const updateProjectStatus = async (id, approvalStatus, actor) => {
     }
 
     const [existing] = await db.execute(
-        `SELECT id FROM project_ideas WHERE id = ? LIMIT 1`,
+        `SELECT id, project_code, title, contributor_type, faculty_id FROM project_ideas WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
         [Number(id)]
     );
 
@@ -607,12 +619,27 @@ export const updateProjectStatus = async (id, approvalStatus, actor) => {
         throw error;
     }
 
+    const row = existing[0];
+
     await db.execute(
         `UPDATE project_ideas
          SET approval_status = ?
          WHERE id = ?`,
         [approvalStatus, Number(id)]
     );
+
+    if (row.faculty_id && ["APPROVED", "REJECTED"].includes(approvalStatus)) {
+        const verb = approvalStatus === "APPROVED" ? "approved" : "rejected";
+        try {
+            await createNotification(
+                row.faculty_id,
+                `Project Idea ${approvalStatus === "APPROVED" ? "Approved" : "Rejected"}`,
+                `Your project idea "${row.title}" (${row.project_code}) was ${verb} by ${actor?.name || actor?.role || "Coordinator"}.`
+            );
+        } catch (notifErr) {
+            console.error("Project status notification failed:", notifErr.message);
+        }
+    }
 
     return getProjectById(id);
 };
@@ -657,7 +684,7 @@ export const updateAvailability = async (projectId, availabilityStatus) => {
     }
 
     const [existing] = await db.execute(
-        `SELECT id FROM project_ideas WHERE id = ? LIMIT 1`,
+        `SELECT id FROM project_ideas WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
         [Number(projectId)]
     );
 
@@ -685,7 +712,7 @@ export const updateMultiTeamEligibility = async (projectId, allowMultipleTeams) 
     }
 
     const [existing] = await db.execute(
-        `SELECT id FROM project_ideas WHERE id = ? LIMIT 1`,
+        `SELECT id FROM project_ideas WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
         [Number(projectId)]
     );
 
@@ -711,7 +738,20 @@ export const updateMultiTeamEligibility = async (projectId, allowMultipleTeams) 
 // Canonical lookup_tags: id, tag_type ENUM('CATEGORY','SDG','DOMAIN'),
 // code, label, is_active. Only active tags are offered as options.
 // ---------------------------------------------------------------------------
+const LOOKUP_CACHE_TTL_MS = 60_000;
+let lookupTagsCache = null;
+let lookupTagsExpiresAt = 0;
+
+export const invalidateLookupTagsCache = () => {
+    lookupTagsCache = null;
+    lookupTagsExpiresAt = 0;
+};
+
 export const getLookupTags = async () => {
+    if (lookupTagsCache && lookupTagsExpiresAt > Date.now()) {
+        return lookupTagsCache;
+    }
+
     try {
         const [rows] = await db.execute(
             `SELECT id, tag_type, code, label
@@ -728,6 +768,8 @@ export const getLookupTags = async () => {
             if (key) lookups[key].push({ id: row.id, name: row.label, code: row.code });
         }
 
+        lookupTagsCache = lookups;
+        lookupTagsExpiresAt = Date.now() + LOOKUP_CACHE_TTL_MS;
         return lookups;
     } catch (error) {
         // lookup_tags may not exist yet — return empty lists instead of 500.

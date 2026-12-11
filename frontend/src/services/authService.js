@@ -64,8 +64,11 @@ export const logoutUser = async () => {
 export const getCurrentUser = async () => {
     const response = await api.get("/protected/me");
 
-    // Obtain CSRF token for the restored session
-    await getCsrfToken();
+    if (response.data?.csrfToken) {
+        csrfToken = response.data.csrfToken;
+    } else {
+        await getCsrfToken();
+    }
 
     return response.data;
 };

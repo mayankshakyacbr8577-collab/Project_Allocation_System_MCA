@@ -39,14 +39,18 @@ export const getAllAlumni = async (filters = "") => {
          GROUP BY a.id, a.email, a.invite_token, a.invite_expires_at, a.name,
                   a.graduation_year, a.company, a.designation, a.invitation_status,
                   a.last_contact_at, a.created_at
-         ORDER BY a.created_at DESC`,
+         ORDER BY a.created_at DESC, a.id DESC`,
         params
     );
 
-    return rows.map((row) => ({
-        ...row,
-        ideasCount: Number(row.ideasCount || 0)
-    }));
+    return rows.map((row) => {
+        const count = Number(row.ideasCount || 0);
+        return {
+            ...row,
+            ideasCount: count,
+            ideas_count: count
+        };
+    });
 };
 
 // Get alumni outreach funnel statistics & recent contacts
@@ -172,13 +176,11 @@ export const bulkImportAlumni = async (records = []) => {
 
 // Add new alumni
 export const addAlumni = async (data) => {
-    const {
-        name,
-        email,
-        graduationYear,
-        company,
-        designation
-    } = data;
+    const name = String(data.name || "").trim();
+    const email = String(data.email || "").trim().toLowerCase();
+    const graduationYear = data.graduationYear ? Number(data.graduationYear) : null;
+    const company = data.company ? String(data.company).trim() : null;
+    const designation = data.designation ? String(data.designation).trim() : null;
 
     const [result] = await db.execute(
         `INSERT INTO alumni
@@ -187,9 +189,9 @@ export const addAlumni = async (data) => {
         [
             name,
             email,
-            graduationYear || null,
-            company || null,
-            designation || null
+            graduationYear,
+            company,
+            designation
         ]
     );
 
@@ -198,13 +200,11 @@ export const addAlumni = async (data) => {
 
 // Update alumni
 export const updateAlumni = async (id, data) => {
-    const {
-        name,
-        email,
-        graduationYear,
-        company,
-        designation
-    } = data;
+    const name = String(data.name || "").trim();
+    const email = String(data.email || "").trim().toLowerCase();
+    const graduationYear = data.graduationYear ? Number(data.graduationYear) : null;
+    const company = data.company ? String(data.company).trim() : null;
+    const designation = data.designation ? String(data.designation).trim() : null;
 
     const [result] = await db.execute(
         `UPDATE alumni
@@ -214,9 +214,9 @@ export const updateAlumni = async (id, data) => {
         [
             name,
             email,
-            graduationYear || null,
-            company || null,
-            designation || null,
+            graduationYear,
+            company,
+            designation,
             id
         ]
     );
@@ -232,4 +232,55 @@ export const deleteAlumni = async (id) => {
     );
 
     return result.affectedRows;
+};
+
+// Upsert multiple alumni records by email (used by bulk add & bulk invite)
+export const upsertAlumniBatch = async (alumniList = []) => {
+    const results = [];
+
+    for (const item of alumniList) {
+        const name = String(item.name || "").trim();
+        const email = String(item.email || "").trim().toLowerCase();
+        const graduationYear = item.graduationYear ? Number(item.graduationYear) : null;
+        const company = item.company ? String(item.company).trim() : null;
+        const designation = item.designation ? String(item.designation).trim() : null;
+
+        const [existing] = await db.execute(
+            `SELECT id, name, email FROM alumni WHERE email = ? LIMIT 1`,
+            [email]
+        );
+
+        if (existing.length > 0) {
+            const existingRow = existing[0];
+            await db.execute(
+                `UPDATE alumni
+                 SET name = COALESCE(NULLIF(?, ''), name),
+                     graduation_year = COALESCE(?, graduation_year),
+                     company = COALESCE(NULLIF(?, ''), company),
+                     designation = COALESCE(NULLIF(?, ''), designation)
+                 WHERE id = ?`,
+                [name, graduationYear, company || "", designation || "", existingRow.id]
+            );
+            results.push({
+                id: existingRow.id,
+                name: name || existingRow.name,
+                email: existingRow.email,
+                created: false
+            });
+        } else {
+            const [insertRes] = await db.execute(
+                `INSERT INTO alumni (name, email, graduation_year, company, designation)
+                 VALUES (?, ?, ?, ?, ?)`,
+                [name, email, graduationYear, company, designation]
+            );
+            results.push({
+                id: insertRes.insertId,
+                name,
+                email,
+                created: true
+            });
+        }
+    }
+
+    return results;
 };

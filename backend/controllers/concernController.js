@@ -1,11 +1,10 @@
-// Student Concerns & Project Reassignment — HTTP controllers.
-// Response convention: { success, message, ... } with proper status codes.
 
 import path from "path";
 import fs from "fs";
 import ExcelJS from "exceljs";
 import { CONCERN_UPLOAD_DIR } from "../middleware/uploadMiddleware.js";
 import {
+    AppError,
     submitConcern,
     listConcerns,
     listConcernsForExport,
@@ -15,16 +14,8 @@ import {
     getConcernStats,
 } from "../services/concernService.js";
 
-export class AppError extends Error {
-    constructor(message, statusCode = 400) {
-        super(message);
-        this.name = "AppError";
-        this.statusCode = statusCode;
-    }
-}
-
 const handleError = (res, error, fallbackMessage) => {
-    if (error.name === "AppError") {
+    if (error instanceof AppError || error.name === "AppError") {
         return res.status(error.statusCode || 400).json({
             success: false,
             message: error.message,

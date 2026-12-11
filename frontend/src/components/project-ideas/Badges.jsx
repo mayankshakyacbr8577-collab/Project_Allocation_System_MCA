@@ -1,9 +1,21 @@
 import formatStatusLabel from "../../utils/formatLabel";
 
-const approvalStyles = {
-    APPROVED: "bg-emerald-50 text-emerald-700 ring-emerald-200",
-    PENDING_REVIEW: "bg-amber-50 text-amber-700 ring-amber-200",
-    REJECTED: "bg-red-50 text-red-700 ring-red-200",
+const approvalMeta = {
+    APPROVED: {
+        cls: "bg-emerald-50 text-emerald-700",
+        dot: "bg-emerald-500",
+        label: "Approved",
+    },
+    PENDING_REVIEW: {
+        cls: "bg-amber-50 text-amber-700",
+        dot: "bg-amber-500",
+        label: "Pending Review",
+    },
+    REJECTED: {
+        cls: "bg-red-50 text-red-700",
+        dot: "bg-red-500",
+        label: "Rejected",
+    },
 };
 
 const availabilityStyles = {
@@ -12,31 +24,51 @@ const availabilityStyles = {
     SELECTED: "bg-orange-50 text-orange-700 ring-orange-200",
 };
 
-const difficultyStyles = {
-    EASY: "bg-emerald-50 text-emerald-700 ring-emerald-200",
-    INTERMEDIATE: "bg-violet-50 text-violet-700 ring-violet-200",
-    ADVANCED: "bg-rose-50 text-rose-700 ring-rose-200",
-};
-
-const difficultyLabels = {
-    EASY: "Easy",
-    INTERMEDIATE: "Intermediate",
-    ADVANCED: "Advanced",
+const difficultyMeta = {
+    EASY: {
+        cls: "bg-emerald-50 text-emerald-700",
+        dot: "bg-emerald-500",
+        label: "Easy",
+    },
+    INTERMEDIATE: {
+        cls: "bg-amber-50 text-amber-700",
+        dot: "bg-amber-500",
+        label: "Intermediate",
+    },
+    ADVANCED: {
+        cls: "bg-rose-50 text-rose-700",
+        dot: "bg-rose-500",
+        label: "Advanced",
+    },
 };
 
 const contributorStyles = {
     ADMIN: "bg-[#EDF3FF] text-[#23418F] ring-blue-200",
     FACULTY: "bg-violet-50 text-violet-700 ring-violet-200",
     ALUMNI: "bg-teal-50 text-teal-700 ring-teal-200",
+    STUDENT: "bg-indigo-50 text-[#1E3A8A] ring-indigo-200",
 };
 
 const baseBadge =
     "inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ring-1 ring-inset whitespace-nowrap";
 
-export function ApprovalBadge({ status }) {
+const dotBadge =
+    "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap";
+
+export function ApprovalBadge({ status, contributorType }) {
+    if (contributorType === "STUDENT") {
+        return (
+            <span className={`${dotBadge} bg-indigo-50 text-[#1E3A8A]`}>
+                <span className="h-1.5 w-1.5 rounded-full bg-[#1E3A8A]" />
+                Student Idea
+            </span>
+        );
+    }
+    const meta = approvalMeta[status] || approvalMeta.PENDING_REVIEW;
     return (
-        <span className={`${baseBadge} ${approvalStyles[status] || approvalStyles.PENDING_REVIEW}`}>
-            {formatStatusLabel(status, "Pending Review")}
+        <span className={`${dotBadge} ${meta.cls}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+            {meta.label}
         </span>
     );
 }
@@ -50,9 +82,11 @@ export function AvailabilityPill({ status }) {
 }
 
 export function DifficultyBadge({ difficulty }) {
+    const meta = difficultyMeta[difficulty] || difficultyMeta.INTERMEDIATE;
     return (
-        <span className={`${baseBadge} ${difficultyStyles[difficulty] || difficultyStyles.INTERMEDIATE}`}>
-            {difficultyLabels[difficulty] || formatStatusLabel(difficulty, "Intermediate")}
+        <span className={`${dotBadge} ${meta.cls}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+            {meta.label}
         </span>
     );
 }

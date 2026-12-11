@@ -26,12 +26,15 @@ router.get(
     }
 );
 
-// Get currently logged-in user
+// Get currently logged-in user (alongside a fresh CSRF token to avoid an extra round-trip)
 router.get("/me", authenticateUser, (req, res) => {
+    const csrfToken = generateCsrfToken(req, res);
+
     return res.status(200).json({
         success: true,
         message: "User session verified.",
-        user: req.user
+        user: req.user,
+        csrfToken
     });
 });
 

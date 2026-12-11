@@ -4,11 +4,13 @@ import {
     fetchAlumni,
     fetchAlumniStats,
     createAlumni,
+    bulkCreateAlumni,
+    importAlumniRecords,
     editAlumni,
     removeAlumni,
-    importAlumniRecords,
     sendAlumniInvitation,
     sendBatchAlumniInvitations,
+    sendBulkAlumniInvitations,
     verifyAlumniInvitation,
     getAlumniProjectLookups,
     submitAlumniProjectIdea
@@ -92,6 +94,24 @@ router.get(
     authenticateUser,
     authorizeRoles("ADMIN"),
     fetchAlumni
+);
+
+// Bulk add/upsert multiple alumni
+router.post(
+    "/bulk",
+    authenticateUser,
+    authorizeRoles("ADMIN"),
+    doubleCsrfProtection,
+    bulkCreateAlumni
+);
+
+// Bulk send invitations to multiple alumni
+router.post(
+    "/bulk-invite",
+    authenticateUser,
+    authorizeRoles("ADMIN"),
+    doubleCsrfProtection,
+    sendBulkAlumniInvitations
 );
 
 // Add new alumni

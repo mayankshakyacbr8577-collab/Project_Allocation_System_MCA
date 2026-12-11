@@ -9,6 +9,9 @@ const createTransporter = () =>
     host: process.env.EMAIL_HOST || "smtp.gmail.com",
     port: Number(process.env.EMAIL_PORT) || 587,
     secure: false, // Gmail uses STARTTLS on port 587
+    connectionTimeout: 5000,
+    greetingTimeout: 5000,
+    socketTimeout: 8000,
     auth: {
       user: process.env.EMAIL_USER,
       pass: process.env.EMAIL_PASSWORD,
@@ -33,7 +36,7 @@ export const verifyEmailConnection = async () => {
 };
 
 // Reusable email sending function
-export const sendEmail = async ({ to, subject, html }) => {
+export const sendEmail = async ({ to, subject, html, attachments }) => {
   if (!isEmailConfigured()) {
     const err = new Error("SMTP email service is not configured.");
     err.code = "EMAIL_NOT_CONFIGURED";
@@ -46,6 +49,7 @@ export const sendEmail = async ({ to, subject, html }) => {
       to,
       subject,
       html,
+      ...(attachments ? { attachments } : {}),
     });
 
     console.log("Email sent successfully:", info.messageId);

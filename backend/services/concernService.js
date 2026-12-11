@@ -10,6 +10,7 @@
 //     allocation_type (STUDENT_SELECTED, FACULTY_ASSIGNED, FACULTY_REASSIGNED)
 //   notifications: id, recipient_user_id, title, message, is_read, created_at
 
+import crypto from "crypto";
 import { db } from "../config/db.js";
 import {
     buildMilestoneSeedRows,
@@ -77,6 +78,13 @@ export const submitConcern = async ({
         }
 
         const allocation = allocRows[0];
+
+        if (allocation.status === "CHANGED" || allocation.status === "COMPLETED") {
+            throw new AppError(
+                `Cannot raise a concern for an allocation with status ${allocation.status}.`,
+                400
+            );
+        }
 
         // Determine the student(s) involved
         let studentIds = [];
@@ -233,7 +241,7 @@ export const listConcerns = async (filters, actorUser) => {
 
     const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
-    // Count and fetch in parallel
+    // Count & Fetch in parallel
     const safeLimit = Math.max(1, Math.min(100, Number(limit) || 10));
     const safeOffset = Math.max(0, Number(offset) || 0);
 
@@ -251,6 +259,7 @@ export const listConcerns = async (filters, actorUser) => {
                 sc.id,
                 sc.allocation_id AS allocationId,
                 pa.allocation_code AS allocationCode,
+                pa.status AS allocationStatus,
                 sc.student_id AS studentId,
                 stu.name AS studentName,
                 stu.college_id AS collegeId,
@@ -278,7 +287,6 @@ export const listConcerns = async (filters, actorUser) => {
         )
     ]);
     const total = Number(countRows[0]?.total || 0);
-
     return {
         concerns: rows,
         pagination: {
@@ -361,7 +369,9 @@ export const reviewConcern = async ({
         await connection.beginTransaction();
 
         const [rows] = await connection.execute(
-            `SELECT sc.*, pa.faculty_id, pa.student_id, pa.team_id, pa.target_type,
+            `SELECT sc.id, sc.allocation_id, sc.student_id AS concern_student_id,
+                    sc.faculty_id AS concern_faculty_id, sc.status,
+                    pa.faculty_id, pa.student_id, pa.team_id, pa.target_type,
                     pi.title AS project_title, pi.project_code AS project_code,
                     pa.allocation_code
              FROM student_concerns sc
@@ -463,7 +473,8 @@ export const reassignProject = async ({
         await connection.beginTransaction();
 
         const [rows] = await connection.execute(
-            `SELECT sc.*, pa.faculty_id AS currentFacultyId, pa.student_id, pa.team_id,
+            `SELECT sc.id, sc.allocation_id, sc.faculty_id, sc.status,
+                    pa.faculty_id AS currentFacultyId, pa.student_id, pa.team_id,
                     pa.target_type, pa.project_id AS currentProjectId,
                     pa.batch, pa.deadline_date,
                     pi.title AS project_title, pi.project_code AS project_code,
@@ -497,7 +508,7 @@ export const reassignProject = async ({
         const [projectRows] = await connection.execute(
             `SELECT id, project_code, title, approval_status, availability_status, allow_multiple_teams, faculty_id
              FROM project_ideas
-             WHERE id = ?
+             WHERE id = ? AND deleted_at IS NULL
              LIMIT 1 FOR UPDATE`,
             [newProjectId]
         );

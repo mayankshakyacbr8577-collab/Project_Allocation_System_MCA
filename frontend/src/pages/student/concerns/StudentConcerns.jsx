@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
     AlertTriangle,
@@ -18,6 +18,7 @@ import {
     UserRound,
     X,
 } from "lucide-react";
+import { useAuth } from "../../../context/AuthContext";
 import { getMyProject } from "../../../services/allocationService";
 import {
     downloadConcernAttachment,
@@ -134,6 +135,7 @@ const formatDate = (value) => {
 };
 
 function StudentConcerns() {
+    const { user } = useAuth();
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState("");
@@ -158,6 +160,16 @@ function StudentConcerns() {
     const [detailedExplanation, setDetailedExplanation] = useState("");
     const [attachmentFile, setAttachmentFile] = useState(null);
     const [attachmentError, setAttachmentError] = useState("");
+    const fileInputRef = useRef(null);
+
+    const isNonLeaderTeamMember =
+        allocation?.targetType === "TEAM" &&
+        Array.isArray(allocation?.members) &&
+        allocation.members.length > 0 &&
+        Boolean(user?.id) &&
+        !allocation.members.some(
+            (m) => Number(m.id) === Number(user.id) && m.isLeader
+        );
 
     const loadContextAndStats = useCallback(async () => {
         try {
@@ -236,14 +248,16 @@ function StudentConcerns() {
     }, []);
 
     useEffect(() => {
-        const timer = setTimeout(fetchConcerns, 200);
+        const delayMs = search ? 200 : 0;
+        const timer = setTimeout(fetchConcerns, delayMs);
         return () => clearTimeout(timer);
-    }, [fetchConcerns]);
+    }, [fetchConcerns, search]);
 
     const handleFileSelect = (file) => {
         setAttachmentError("");
         if (!file) {
             setAttachmentFile(null);
+            if (fileInputRef.current) fileInputRef.current.value = "";
             return;
         }
 
@@ -306,6 +320,7 @@ function StudentConcerns() {
             setDetailedExplanation("");
             setAttachmentFile(null);
             setAttachmentError("");
+            if (fileInputRef.current) fileInputRef.current.value = "";
 
             await Promise.all([loadContextAndStats(), fetchConcerns()]);
         } catch (err) {
@@ -568,6 +583,7 @@ function StudentConcerns() {
                                     : "Accepted formats: .pdf, .docx, .png, .jpg, .jpeg, .webp"}
                             </span>
                             <input
+                                ref={fileInputRef}
                                 type="file"
                                 accept=".pdf,.docx,.png,.jpg,.jpeg,.webp"
                                 className="hidden"
@@ -607,10 +623,19 @@ function StudentConcerns() {
                         </p>
                     </div>
 
+                    {isNonLeaderTeamMember && (
+                        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                            <Info size={16} className="mt-0.5 shrink-0 text-amber-700" />
+                            <p>
+                                Only your designated team leader can raise a concern for this team allocation.
+                            </p>
+                        </div>
+                    )}
+
                     <div className="flex justify-end">
                         <button
                             type="submit"
-                            disabled={submitting || !allocation}
+                            disabled={submitting || !allocation || isNonLeaderTeamMember}
                             className="inline-flex items-center gap-2 rounded-xl bg-[#0A4FD8] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                             <Send size={15} />

@@ -9,22 +9,16 @@ import {
     LookupBadge,
 } from "./Badges";
 import formatStatusLabel from "../../utils/formatLabel";
+import { canEditProject } from "./ProjectDetailsModal";
 
 const AVAILABILITY_OPTIONS = ["AVAILABLE", "FACULTY_ASSIGNED", "SELECTED"];
-
-const canEditProject = (project, role, currentUserId) => {
-    if (role === "ADMIN") return true;
-    if (role !== "FACULTY" || project.contributor_type !== "FACULTY") return false;
-
-    const ownerId = project.faculty_id ?? project.contributor_id;
-    return Number(ownerId) === Number(currentUserId);
-};
 
 function ProjectManagementTable({
     projects,
     basePath,
     role,
     currentUserId,
+    onView,
     onEdit,
     onApprove,
     onReject,
@@ -33,6 +27,10 @@ function ProjectManagementTable({
     actionLoadingId,
 }) {
     const navigate = useNavigate();
+    const openDetails = (project) => {
+        if (onView) onView(project);
+        else navigate(`${basePath}/${project.id}`);
+    };
 
     if (projects.length === 0) {
         return (
@@ -45,57 +43,101 @@ function ProjectManagementTable({
         );
     }
 
+    const isAdmin = role === "ADMIN";
+
     return (
         <div className="overflow-x-auto">
-            <table className="w-full min-w-[980px] text-left text-[12.5px]">
+            <table className={`w-full text-left text-[13px] ${isAdmin ? "min-w-[1260px]" : "min-w-[980px]"}`}>
                 <thead>
-                    <tr className="border-b border-slate-100 bg-slate-50/60 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                        <th className="px-5 py-3">Project ID</th>
-                        <th className="px-5 py-3">Title</th>
-                        <th className="px-5 py-3">Contributor</th>
-                        <th className="px-5 py-3">Category</th>
-                        <th className="px-5 py-3">SDG</th>
-                        <th className="px-5 py-3">Domain</th>
-                        <th className="px-5 py-3">Difficulty</th>
-                        <th className="px-5 py-3">Approval</th>
-                        <th className="px-5 py-3">Availability</th>
-                        <th className="px-5 py-3">Multi-Team</th>
-                        <th className="px-5 py-3 text-right">Actions</th>
+                    <tr className="border-y border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        <th className="whitespace-nowrap px-5 py-3">Project ID</th>
+                        <th className="whitespace-nowrap px-5 py-3">{isAdmin ? "Project Title" : "Title"}</th>
+                        <th className="whitespace-nowrap px-5 py-3">
+                            {isAdmin ? "Alumni Contributor" : "Contributor"}
+                        </th>
+                        <th className="whitespace-nowrap px-5 py-3">Category</th>
+                        <th className="whitespace-nowrap px-5 py-3">SDG</th>
+                        <th className="whitespace-nowrap px-5 py-3">Domain</th>
+                        <th className="whitespace-nowrap px-5 py-3">Difficulty</th>
+                        <th className="whitespace-nowrap px-5 py-3">{isAdmin ? "Status" : "Approval"}</th>
+                        <th className="whitespace-nowrap px-5 py-3">Availability</th>
+                        <th className="whitespace-nowrap px-5 py-3">Multi-Team</th>
+                        <th className="whitespace-nowrap px-5 py-3 text-right">Actions</th>
                     </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                     {projects.map((project) => (
                         <tr key={project.id} className="transition hover:bg-slate-50/60">
-                            <td className="whitespace-nowrap px-5 py-3 font-mono text-[11.5px] font-semibold text-[#23418F]">
-                                {project.project_code}
+                            <td className="whitespace-nowrap px-5 py-3.5">
+                                <button
+                                    type="button"
+                                    onClick={() => openDetails(project)}
+                                    className="inline-flex rounded-md bg-[#EDF3FF] px-2.5 py-1 font-mono text-[11.5px] font-semibold text-[#1E3A8A] transition hover:bg-blue-100"
+                                >
+                                    {project.project_code}
+                                </button>
                             </td>
-                            <td className="max-w-[220px] px-5 py-3">
-                                <p className="truncate font-semibold text-slate-800" title={project.title}>
+                            <td className="max-w-[260px] px-5 py-3.5">
+                                <button
+                                    type="button"
+                                    onClick={() => openDetails(project)}
+                                    className="block w-full truncate text-left font-semibold text-slate-800 transition hover:text-[#1E3A8A]"
+                                    title={project.title}
+                                >
                                     {project.title}
-                                </p>
+                                </button>
                             </td>
-                            <td className="px-5 py-3">
-                                <div className="flex items-center gap-2">
-                                    <ContributorBadge type={project.contributor_type} />
-                                    <span className="max-w-[130px] truncate text-slate-600">
-                                        {project.contributor_name}
-                                    </span>
-                                </div>
+                            <td className="whitespace-nowrap px-5 py-3.5 text-slate-600">
+                                {isAdmin ? (
+                                    project.contributor_name || "—"
+                                ) : (
+                                    <div className="flex items-center gap-2">
+                                        <ContributorBadge type={project.contributor_type} />
+                                        <span className="max-w-[130px] truncate text-slate-600">
+                                            {project.contributor_name}
+                                        </span>
+                                    </div>
+                                )}
                             </td>
-                            <td className="px-5 py-3"><LookupBadge label={project.category_name} /></td>
-                            <td className="px-5 py-3"><LookupBadge label={project.sdg_name} /></td>
-                            <td className="px-5 py-3"><LookupBadge label={project.domain_name} /></td>
-                            <td className="px-5 py-3"><DifficultyBadge difficulty={project.difficulty} /></td>
-                            <td className="px-5 py-3"><ApprovalBadge status={project.approval_status} /></td>
-                            <td className="px-5 py-3">
-                                {role === "ADMIN" ? (
+                            <td className="whitespace-nowrap px-5 py-3.5 text-slate-600">
+                                {isAdmin ? (
+                                    project.category_name || "—"
+                                ) : (
+                                    <LookupBadge label={project.category_name} />
+                                )}
+                            </td>
+                            <td className="whitespace-nowrap px-5 py-3.5 text-slate-600">
+                                {isAdmin ? (
+                                    project.sdg_code || project.sdg_name || "—"
+                                ) : (
+                                    <LookupBadge label={project.sdg_code || project.sdg_name} />
+                                )}
+                            </td>
+                            <td className="whitespace-nowrap px-5 py-3.5 text-slate-600">
+                                {isAdmin ? (
+                                    project.domain_name || "—"
+                                ) : (
+                                    <LookupBadge label={project.domain_name} />
+                                )}
+                            </td>
+                            <td className="whitespace-nowrap px-5 py-3.5">
+                                <DifficultyBadge difficulty={project.difficulty} />
+                            </td>
+                            <td className="whitespace-nowrap px-5 py-3.5">
+                                <ApprovalBadge
+                                    status={project.approval_status}
+                                    contributorType={project.contributor_type}
+                                />
+                            </td>
+                            <td className="whitespace-nowrap px-5 py-3.5">
+                                {isAdmin ? (
                                     <select
                                         value={project.availability_status}
                                         disabled={actionLoadingId === project.id}
                                         onChange={(e) =>
                                             onAvailabilityChange(project, e.target.value)
                                         }
-                                        className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11.5px] font-semibold text-slate-700 outline-none transition focus:border-[#23418F] disabled:opacity-50"
+                                        className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11.5px] font-semibold text-slate-700 outline-none transition focus:border-[#1E3A8A] disabled:opacity-50"
                                         aria-label={`Availability for ${project.project_code}`}
                                     >
                                         {AVAILABILITY_OPTIONS.map((status) => (
@@ -108,7 +150,7 @@ function ProjectManagementTable({
                                     <AvailabilityPill status={project.availability_status} />
                                 )}
                             </td>
-                            <td className="px-5 py-3">
+                            <td className="whitespace-nowrap px-5 py-3.5">
                                 {(() => {
                                     const isMulti = Boolean(
                                         project.allow_multiple_teams ?? project.multi_team_eligible
@@ -116,8 +158,8 @@ function ProjectManagementTable({
                                     return (
                                         <button
                                             type="button"
-                                            disabled={actionLoadingId === project.id}
-                                            onClick={() => onMultiTeamToggle(project, !isMulti)}
+                                            disabled={actionLoadingId === project.id || !onMultiTeamToggle}
+                                            onClick={() => onMultiTeamToggle && onMultiTeamToggle(project, !isMulti)}
                                             title="Toggle whether multiple teams can take this project"
                                             className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] font-semibold transition disabled:opacity-50 ${
                                                 isMulti
@@ -131,11 +173,11 @@ function ProjectManagementTable({
                                     );
                                 })()}
                             </td>
-                            <td className="px-5 py-3">
+                            <td className="whitespace-nowrap px-5 py-3.5">
                                 <div className="flex items-center justify-end gap-1.5">
                                     <button
                                         type="button"
-                                        onClick={() => navigate(`${basePath}/${project.id}`)}
+                                        onClick={() => openDetails(project)}
                                         className="flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11.5px] font-semibold text-slate-600 transition hover:bg-slate-50"
                                     >
                                         <Eye size={13} />

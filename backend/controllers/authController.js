@@ -4,7 +4,8 @@ import {
 } from "../services/passwordService.js";
 import bcrypt from "bcryptjs";
 import {db} from "../config/db.js";
-import {generateToken} from "../utils/generateToken.js";
+import { generateToken } from "../utils/generateToken.js";
+import { primeUserAuthCache } from "../middleware/authMiddleware.js";
 
 // Request account activation or password reset
 export const forgotPassword=async (req, res) => {
@@ -96,7 +97,7 @@ export const loginUser = async (req, res) => {
             : "college_id";
 
         const [users] = await db.execute(
-            `SELECT id, name, email, college_id,
+            `SELECT id, name, email, college_id, avatar_url,
                     password_hash, role, account_status
              FROM users
              WHERE ${column} = ?
@@ -117,10 +118,22 @@ export const loginUser = async (req, res) => {
 
         const user = users[0];
 
+        if (
+            user.account_status === "PENDING_ACTIVATION" ||
+            (user.account_status === "ACTIVE" && !user.password_hash)
+        ) {
+            return res.status(403).json({
+                success: false,
+                message: "Account password has not been set yet. Use your activation link, Forgot Password, or ask Admin to set a password."
+            });
+        }
+
         if (user.account_status !== "ACTIVE") {
             return res.status(403).json({
                 success: false,
-                message: "Your account is not active."
+                message: user.account_status === "ON_LEAVE"
+                    ? "Your account is currently marked as on leave."
+                    : "Your account is not active."
             });
         }
 
@@ -144,6 +157,7 @@ export const loginUser = async (req, res) => {
         }
 
         const token = generateToken(user);
+        primeUserAuthCache(user);
 
         // Store JWT in an HttpOnly cookie
         res.cookie("token", token, {
@@ -162,7 +176,8 @@ export const loginUser = async (req, res) => {
                 name:user.name,
                 email:user.email,
                 collegeId:user.college_id,
-                role:user.role
+                role:user.role,
+                avatarUrl:user.avatar_url || null
             }
         });
 

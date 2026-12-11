@@ -1,78 +1,406 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { UserRound, GraduationCap, Users, FolderKanban, Pencil, Save, X, ArrowRight } from "lucide-react";
-import { getMyProfile, updateMyProfile } from "../../services/directoryService";
+import {
+    AlertTriangle,
+    ArrowRight,
+    CheckCircle2,
+    CheckSquare,
+    X,
+} from "lucide-react";
+import PersonalInfoCard from "../../components/profile/PersonalInfoSection";
+import {
+    ProfileAvatarPicker,
+    ProfileInfoRow,
+    ProfilePhotoModal,
+} from "../../components/profile/ProfilePhotoModal";
+import { useAuth } from "../../context/AuthContext";
+import { getMyProfile } from "../../services/directoryService";
 import formatStatusLabel from "../../utils/formatLabel";
 
-const Field = ({ label, value }) => <div><p className="text-xs font-medium uppercase tracking-wide text-slate-400">{label}</p><p className="mt-1 text-sm font-semibold text-slate-800">{value || "Not available"}</p></div>;
+const PROJECT_STATUS_META = {
+    IN_PROGRESS: {
+        label: "In Progress",
+        dot: "bg-emerald-600",
+        pill: "bg-emerald-50 text-emerald-700",
+    },
+    ASSIGNED: {
+        label: "Assigned",
+        dot: "bg-blue-600",
+        pill: "bg-blue-50 text-blue-700",
+    },
+    PENDING_APPROVAL: {
+        label: "Pending Approval",
+        dot: "bg-amber-500",
+        pill: "bg-amber-50 text-amber-700",
+    },
+    COMPLETED: {
+        label: "Completed",
+        dot: "bg-emerald-600",
+        pill: "bg-emerald-50 text-emerald-700",
+    },
+};
+
+const formatSyncDate = (value) => {
+    if (!value) return "Not synchronized yet";
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return "Not synchronized yet";
+    return `Last synchronized ${parsed.toLocaleDateString("en-GB", {
+        day: "2-digit",
+        month: "long",
+        year: "numeric",
+    })}`;
+};
+
+const formatCourseName = (course) => {
+    if (!course || course.toUpperCase() === "MCA") {
+        return "Master of Computer Applications";
+    }
+    return course;
+};
+
+const formatAllocationType = (value) => {
+    if (!value) return "—";
+    return formatStatusLabel(value, "—");
+};
 
 export default function StudentProfile() {
+    const { updateUser } = useAuth();
     const [profile, setProfile] = useState(null);
-    const [form, setForm] = useState({});
-    const [editing, setEditing] = useState(false);
+    const [showPhotoModal, setShowPhotoModal] = useState(false);
+
     const [loading, setLoading] = useState(true);
-    const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
-    const load = async () => {
-        try { const data = await getMyProfile(); setProfile(data.profile); setForm({ name: data.profile.name, mobile: data.profile.mobile || "", alternateEmail: data.profile.alternateEmail || "" }); }
-        catch (e) { setError(e.response?.data?.message || "Unable to load your profile."); }
-        finally { setLoading(false); }
-    };
+
+    const loadProfile = useCallback(async () => {
+        try {
+            const data = await getMyProfile();
+            const p = data.profile;
+            setProfile(p);
+            updateUser({ name: p.name, avatarUrl: p.avatarUrl || null });
+            setError("");
+        } catch (e) {
+            setError(e.response?.data?.message || "Unable to load your profile.");
+        } finally {
+            setLoading(false);
+        }
+    }, [updateUser]);
+
     useEffect(() => {
-        let active = true;
-        getMyProfile()
-            .then((data) => {
-                if (!active) return;
-                setProfile(data.profile);
-                setForm({
-                    name: data.profile.name,
-                    mobile: data.profile.mobile || "",
-                    alternateEmail: data.profile.alternateEmail || ""
-                });
-            })
-            .catch((e) => {
-                if (!active) return;
-                setError(e.response?.data?.message || "Unable to load your profile.");
-            })
-            .finally(() => {
-                if (active) setLoading(false);
-            });
-        return () => {
-            active = false;
+        let cancelled = false;
+
+        const init = async () => {
+            try {
+                const data = await getMyProfile();
+                if (cancelled) return;
+                const p = data.profile;
+                setProfile(p);
+                updateUser({ name: p.name, avatarUrl: p.avatarUrl || null });
+                setError("");
+            } catch (e) {
+                if (!cancelled) {
+                    setError(e.response?.data?.message || "Unable to load your profile.");
+                }
+            } finally {
+                if (!cancelled) setLoading(false);
+            }
         };
-    }, []);
-    const save = async (e) => {
-        e.preventDefault(); setSaving(true); setError("");
-        try { await updateMyProfile(form); setNotice("Your personal information has been updated."); setEditing(false); await load(); }
-        catch (e) { setError(e.response?.data?.message || "Unable to update profile."); }
-        finally { setSaving(false); }
+
+        init();
+        return () => {
+            cancelled = true;
+        };
+    }, [updateUser]);
+
+    const handleProfileActionComplete = async (message) => {
+        setNotice(message);
+        await loadProfile();
     };
-    if (loading) return <div className="rounded-2xl bg-white p-12 text-center text-sm text-slate-500">Loading your profile…</div>;
-    if (!profile) return <div className="rounded-xl bg-red-50 p-5 text-sm text-red-700">{error || "Profile unavailable."}</div>;
-    const sections = [
-        { title: "Academic Information", icon: GraduationCap, fields: [["College ID", profile.collegeId], ["Department", profile.department], ["Course", profile.course], ["Academic batch", profile.batch], ["Current semester", profile.semester], ["Last Excel sync", profile.excelSyncedAt ? new Date(profile.excelSyncedAt).toLocaleString() : "Not synced"]] },
-        { title: "Team Information", icon: Users, fields: [["Team name", profile.teamName], ["Team code", profile.teamCode], ["Your role", profile.isTeamLeader ? "Team Leader" : profile.teamId ? "Team Member" : "Not assigned"], ["Assigned faculty", profile.assignedFacultyName || "No faculty assigned"]] },
-        { title: "Project Information", icon: FolderKanban, fields: [["Project title", profile.project?.projectTitle], ["Project ID", profile.project?.projectId], ["Assigned faculty", profile.project ? (profile.assignedFacultyName || "No faculty assigned") : "Not available"], ["Project status", formatStatusLabel(profile.project?.projectStatus, "")], ["Allocation type", formatStatusLabel(profile.project?.allocationType, "")]] }
-    ];
-    return <div className="mx-auto max-w-5xl space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[.16em] text-blue-700">My account</p><h1 className="mt-1 text-2xl font-bold text-[#0B1B5A]">Student Profile</h1><p className="mt-1 text-sm text-slate-500">Your personal, academic, team and project information.</p></div><button onClick={()=>{setEditing(!editing);setNotice("");}} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">{editing?<><X size={16}/> Cancel</>:<><Pencil size={16}/> Edit profile</>}</button></div>
-        {notice && <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div>}
-        {error && <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
-        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-            <div className="flex flex-wrap items-center gap-4 bg-gradient-to-r from-[#10265f] to-[#2852a7] p-6 text-white">
-                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white/15"><UserRound size={30}/></div>
-                <div className="min-w-0 flex-1"><h2 className="text-xl font-bold">{profile.name}</h2><p className="mt-1 text-sm text-blue-100">{profile.collegeId} · MCA Student</p><p className="mt-1 text-xs text-blue-100">{profile.email}</p></div>
-                <span className="rounded-full bg-white/15 px-3 py-1.5 text-xs font-semibold">Student Account</span>
+
+    if (loading) {
+        return (
+            <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
+                Loading your profile...
             </div>
-            <div className="p-6">
-                <div className="mb-5 flex items-center gap-2"><UserRound size={18} className="text-blue-700"/><h3 className="font-bold text-slate-900">Personal Information</h3></div>
-                {editing ? <form onSubmit={save} className="grid gap-4 sm:grid-cols-2">
-                    {[["Full name","name"],["Mobile number","mobile"],["Alternate email","alternateEmail"]].map(([label,key])=><label key={key} className="text-sm font-medium text-slate-700">{label}<input required={key==="name"} type={key==="alternateEmail"?"email":"text"} value={form[key]||""} onChange={e=>setForm({...form,[key]:e.target.value})} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-blue-400"/></label>)}
-                    <div className="flex items-end"><button disabled={saving} className="inline-flex items-center gap-2 rounded-xl bg-[#23418F] px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-60"><Save size={16}/>{saving?"Saving…":"Save changes"}</button></div>
-                </form> : <div className="grid gap-5 sm:grid-cols-3"><Field label="Full name" value={profile.name}/><Field label="College email" value={profile.email}/><Field label="Mobile number" value={profile.mobile}/><Field label="Alternate email" value={profile.alternateEmail}/><Field label="College ID" value={profile.collegeId}/></div>}
+        );
+    }
+
+    if (!profile) {
+        return (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">
+                {error || "Profile unavailable."}
             </div>
-        </section>
-        {sections.map(({title,icon:Icon,fields})=><section key={title} className="rounded-2xl border border-slate-200 bg-white p-6"><div className="mb-5 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><Icon size={19} className="text-blue-700"/><h3 className="font-bold text-slate-900">{title}</h3></div>{title==="Project Information" && !profile.project && <Link to="/student/projects" className="inline-flex items-center gap-1.5 rounded-xl bg-[#23418F] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#1b3475]">Browse & Select Project <ArrowRight size={14}/></Link>}</div><div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">{fields.map(([label,value])=><Field key={label} label={label} value={value}/>)}</div>{title==="Team Information" && profile.teamMembers?.length>0 && <div className="mt-5 border-t border-slate-100 pt-4"><p className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-400">Team members</p><div className="flex flex-wrap gap-2">{profile.teamMembers.map(m=><span key={m.id} className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-800">{m.name}{m.isLeader ? " · Leader" : ""}</span>)}</div></div>}</section>)}
-    </div>;
+        );
+    }
+
+    const isActive = (profile.accountStatus || "ACTIVE") === "ACTIVE";
+    const projectStatusInfo =
+        PROJECT_STATUS_META[profile.project?.projectStatus] || null;
+
+    const teamMemberNames =
+        profile.teamMembers?.length > 0
+            ? profile.teamMembers
+                  .map((m) => (m.isLeader ? `${m.name} (Leader)` : m.name))
+                  .join(", ")
+            : "—";
+
+    const assignedFacultyLabel =
+        profile.assignedFacultyName ||
+        (profile.teamId ? "No faculty assigned" : "Not assigned");
+
+    return (
+        <div className="space-y-5">
+            {/* Top Context Subtitle */}
+            <p className="text-sm text-slate-500">
+                Information synchronized from your {profile.department || "MCA Department"} student record.
+            </p>
+
+            {notice && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+                    <div className="flex items-center gap-2">
+                        <CheckCircle2 size={16} className="shrink-0" />
+                        <span>{notice}</span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setNotice("")}
+                        className="rounded p-0.5 text-emerald-600 hover:bg-emerald-100"
+                    >
+                        <X size={15} />
+                    </button>
+                </div>
+            )}
+
+            {error && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                    <div className="flex items-center gap-2">
+                        <AlertTriangle size={16} className="shrink-0" />
+                        <span>{error}</span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setError("")}
+                        className="rounded p-0.5 text-red-500 hover:bg-red-100"
+                    >
+                        <X size={15} />
+                    </button>
+                </div>
+            )}
+
+            {/* Hero Profile Card */}
+            <section className="flex flex-wrap items-center justify-between gap-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <div className="flex flex-wrap items-center gap-5">
+                    <ProfileAvatarPicker
+                        profile={profile}
+                        onOpenModal={() => setShowPhotoModal(true)}
+                    />
+
+                    <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#1E3A8A]">
+                            MCA STUDENT PROFILE
+                        </p>
+                        <h1 className="mt-0.5 text-2xl font-bold text-slate-900">
+                            {profile.name}
+                        </h1>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                            {profile.collegeId} · {formatCourseName(profile.course)}
+                        </p>
+
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <span
+                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                    isActive
+                                        ? "bg-emerald-50 text-emerald-700"
+                                        : "bg-amber-50 text-amber-700"
+                                }`}
+                            >
+                                <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                        isActive ? "bg-emerald-600" : "bg-amber-500"
+                                    }`}
+                                />
+                                {isActive ? "Active" : profile.accountStatus}
+                            </span>
+
+                            {profile.semester && (
+                                <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
+                                    {profile.semester}
+                                </span>
+                            )}
+
+                            {profile.batch && (
+                                <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
+                                    Batch {profile.batch}
+                                </span>
+                            )}
+                        </div>
+                    </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-[#F8FAFC] px-4 py-2.5">
+                    <CheckSquare size={18} className="shrink-0 text-[#1E3A8A]" />
+                    <div>
+                        <p className="text-xs font-semibold text-slate-800">
+                            Excel student record
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                            {formatSyncDate(profile.excelSyncedAt)}
+                        </p>
+                    </div>
+                </div>
+            </section>
+
+            {/* 2x2 Grid: Personal, Academic, Team, Project */}
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                <PersonalInfoCard
+                    profile={profile}
+                    nameLabel="Student Name"
+                    onSaved={handleProfileActionComplete}
+                    onError={setError}
+                />
+
+                {/* Academic Information */}
+                <section className="rounded-2xl border border-slate-200 bg-white shadow-xs">
+                    <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-6 py-4">
+                        <div>
+                            <h2 className="text-base font-semibold text-slate-900">
+                                Academic Information
+                            </h2>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                                Read-only details from the department record.
+                            </p>
+                        </div>
+
+                        <span className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                            READ ONLY
+                        </span>
+                    </div>
+
+                    <div className="divide-y divide-slate-100 px-6 py-2">
+                        <ProfileInfoRow label="College ID / Enrollment Number">
+                            {profile.collegeId}
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Department">
+                            {profile.department || "MCA Department"}
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Course">
+                            {formatCourseName(profile.course)}
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Academic Batch">
+                            {profile.batch || "—"}
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Current Semester">
+                            {profile.semester || "—"}
+                        </ProfileInfoRow>
+                    </div>
+                </section>
+
+                {/* Team Information */}
+                <section className="rounded-2xl border border-slate-200 bg-white shadow-xs">
+                    <div className="border-b border-slate-100 px-6 py-4">
+                        <h2 className="text-base font-semibold text-slate-900">
+                            Team Information
+                        </h2>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                            Team status and assigned mentor.
+                        </p>
+                    </div>
+
+                    <div className="divide-y divide-slate-100 px-6 py-2">
+                        <ProfileInfoRow label="Team Name">
+                            {profile.teamName || "Not assigned"}
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Team Leader Status">
+                            {profile.teamId ? (
+                                <span
+                                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                        profile.isTeamLeader
+                                            ? "bg-slate-100 text-slate-700"
+                                            : "bg-slate-100 text-slate-600"
+                                    }`}
+                                >
+                                    <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
+                                    {profile.isTeamLeader ? "Team Leader" : "Team Member"}
+                                </span>
+                            ) : (
+                                "Not assigned"
+                            )}
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Team Members">
+                            <span className="inline-block max-w-[300px] text-right">
+                                {teamMemberNames}
+                            </span>
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Assigned Faculty">
+                            {assignedFacultyLabel}
+                        </ProfileInfoRow>
+                    </div>
+                </section>
+
+                {/* Project Information */}
+                <section className="rounded-2xl border border-slate-200 bg-white shadow-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-6 py-4">
+                        <div>
+                            <h2 className="text-base font-semibold text-slate-900">
+                                Project Information
+                            </h2>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                                Your active project allocation.
+                            </p>
+                        </div>
+
+                        {!profile.project && (
+                            <Link
+                                to="/student/projects"
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-[#1E3A8A] hover:underline"
+                            >
+                                Browse &amp; Select Project
+                                <ArrowRight size={13} />
+                            </Link>
+                        )}
+                    </div>
+
+                    <div className="divide-y divide-slate-100 px-6 py-2">
+                        <ProfileInfoRow label="Current Project Title">
+                            {profile.project?.projectTitle || "No active project"}
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Project ID">
+                            {profile.project?.projectId || "—"}
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Assigned Faculty">
+                            {profile.project
+                                ? profile.assignedFacultyName || "No faculty assigned"
+                                : "—"}
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Project Status">
+                            {projectStatusInfo ? (
+                                <span
+                                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${projectStatusInfo.pill}`}
+                                >
+                                    <span
+                                        className={`h-1.5 w-1.5 rounded-full ${projectStatusInfo.dot}`}
+                                    />
+                                    {projectStatusInfo.label}
+                                </span>
+                            ) : (
+                                formatStatusLabel(profile.project?.projectStatus, "—")
+                            )}
+                        </ProfileInfoRow>
+                        <ProfileInfoRow label="Project Allocation Type">
+                            {formatAllocationType(profile.project?.allocationType)}
+                        </ProfileInfoRow>
+                    </div>
+                </section>
+            </div>
+
+            <ProfilePhotoModal
+                open={showPhotoModal}
+                profile={profile}
+                onClose={() => setShowPhotoModal(false)}
+                onCompleted={handleProfileActionComplete}
+            />
+        </div>
+    );
 }

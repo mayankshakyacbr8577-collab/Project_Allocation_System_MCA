@@ -286,39 +286,118 @@ export const createAllocationWithMilestones = async (
  * Fetches approved projects, teams, and students for the Faculty 2-Step Assignment wizard.
  */
 export const getAssignmentOptions = async () => {
-    const [projects] = await db.execute(
-        `SELECT
-            pi.id,
-            pi.project_code AS projectCode,
-            pi.title,
-            pi.description,
-            pi.contributor_type AS contributorType,
-            pi.faculty_id AS contributorFacultyId,
-            pi.difficulty,
-            pi.approval_status AS approvalStatus,
-            pi.availability_status AS availabilityStatus,
-            pi.allow_multiple_teams AS allowMultipleTeams,
-            MAX(cat.label) AS category,
-            MAX(sdg.code) AS sdgCode,
-            MAX(sdg.label) AS sdgLabel,
-            MAX(dom.label) AS domain,
-            COUNT(DISTINCT CASE WHEN pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS') THEN pa.id END) AS activeAllocationsCount
-         FROM project_ideas pi
-         LEFT JOIN lookup_tags cat ON cat.id = pi.category_id
-         LEFT JOIN lookup_tags sdg ON sdg.id = pi.sdg_id
-         LEFT JOIN lookup_tags dom ON dom.id = pi.domain_id
-         LEFT JOIN project_allocations pa ON pa.project_id = pi.id
-         WHERE pi.approval_status = 'APPROVED'
-         GROUP BY
-            pi.id, pi.project_code, pi.title, pi.description,
-            pi.contributor_type, pi.faculty_id, pi.difficulty,
-            pi.approval_status, pi.availability_status, pi.allow_multiple_teams, pi.created_at
-         ORDER BY pi.created_at DESC, pi.id DESC`
-    );
+    // Execute all independent queries in parallel to minimize remote DB RTTs
+    const [
+        [projects],
+        [techRows],
+        [teams],
+        [students],
+        [facultyRows],
+        [batchRows]
+    ] = await Promise.all([
+        db.execute(
+            `SELECT
+                pi.id,
+                pi.project_code AS projectCode,
+                pi.title,
+                pi.description,
+                pi.contributor_type AS contributorType,
+                pi.faculty_id AS contributorFacultyId,
+                pi.difficulty,
+                pi.approval_status AS approvalStatus,
+                pi.availability_status AS availabilityStatus,
+                pi.allow_multiple_teams AS allowMultipleTeams,
+                MAX(cat.label) AS category,
+                MAX(sdg.code) AS sdgCode,
+                MAX(sdg.label) AS sdgLabel,
+                MAX(dom.label) AS domain,
+                COUNT(DISTINCT CASE WHEN pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS') THEN pa.id END) AS activeAllocationsCount
+             FROM project_ideas pi
+             LEFT JOIN lookup_tags cat ON cat.id = pi.category_id
+             LEFT JOIN lookup_tags sdg ON sdg.id = pi.sdg_id
+             LEFT JOIN lookup_tags dom ON dom.id = pi.domain_id
+             LEFT JOIN project_allocations pa ON pa.project_id = pi.id
+             WHERE pi.approval_status = 'APPROVED' AND pi.deleted_at IS NULL
+             GROUP BY
+                pi.id, pi.project_code, pi.title, pi.description,
+                pi.contributor_type, pi.faculty_id, pi.difficulty,
+                pi.approval_status, pi.availability_status, pi.allow_multiple_teams, pi.created_at
+             ORDER BY pi.created_at DESC, pi.id DESC`
+        ),
+        db.execute(
+            `SELECT project_id AS projectId, tech_name AS techName FROM project_tech_tags`
+        ),
+        db.execute(
+            `SELECT
+                t.id,
+                t.team_code AS teamCode,
+                t.team_name AS teamName,
+                t.batch,
+                leader.name AS leaderName,
+                COUNT(DISTINCT tm.student_id) AS memberCount,
+                MAX(CASE WHEN pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS') THEN pa.allocation_code END) AS activeAllocationCode
+             FROM teams t
+             INNER JOIN users leader ON leader.id = t.leader_student_id
+             LEFT JOIN team_members tm ON tm.team_id = t.id
+             LEFT JOIN project_allocations pa
+               ON pa.target_type = 'TEAM' AND pa.team_id = t.id AND pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS')
+             GROUP BY t.id, t.team_code, t.team_name, t.batch, leader.name
+             ORDER BY t.team_code ASC`
+        ),
+        db.execute(
+            `SELECT
+                u.id,
+                u.name,
+                u.email,
+                u.college_id AS collegeId,
+                u.section,
+                COALESCE(MAX(sp.batch), '2025-27') AS batch,
+                MAX(sp.semester) AS semester,
+                MAX(tm.team_id) AS teamId,
+                MAX(CASE WHEN pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS') THEN pa.allocation_code END) AS activeAllocationCode
+             FROM users u
+             LEFT JOIN student_profiles sp ON sp.user_id = u.id
+             LEFT JOIN team_members tm ON tm.student_id = u.id
+             LEFT JOIN project_allocations pa
+               ON (
+                   (pa.target_type = 'STUDENT' AND pa.student_id = u.id)
+                   OR (pa.target_type = 'TEAM' AND pa.team_id = tm.team_id)
+               )
+               AND pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS')
+             WHERE u.role = 'STUDENT' AND u.account_status IN ('ACTIVE', 'PENDING_ACTIVATION')
+             GROUP BY u.id, u.name, u.email, u.college_id, u.section
+             ORDER BY u.name ASC`
+        ),
+        db.execute(
+            `SELECT
+                u.id,
+                u.name,
+                u.email,
+                u.college_id AS collegeId,
+                MAX(fp.department) AS department,
+                COALESCE(MAX(fp.designation), 'Faculty') AS designation,
+                COALESCE(MAX(fp.max_supervision_limit), 10) AS maxSupervisionLimit,
+                COUNT(DISTINCT CASE WHEN pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS') THEN pa.id END) AS activeSupervisions
+             FROM users u
+             LEFT JOIN faculty_profiles fp ON fp.user_id = u.id
+             LEFT JOIN project_allocations pa ON pa.faculty_id = u.id
+             WHERE u.role = 'FACULTY' AND u.account_status = 'ACTIVE'
+             GROUP BY u.id, u.name, u.email, u.college_id
+             ORDER BY u.name ASC`
+        ),
+        db.execute(
+            `SELECT DISTINCT batch
+             FROM (
+                 SELECT batch FROM student_profiles WHERE batch IS NOT NULL AND TRIM(batch) <> ''
+                 UNION
+                 SELECT batch FROM teams WHERE batch IS NOT NULL AND TRIM(batch) <> ''
+                 UNION
+                 SELECT batch FROM project_allocations WHERE batch IS NOT NULL AND TRIM(batch) <> ''
+             ) AS all_batches
+             ORDER BY batch DESC`
+        )
+    ]);
 
-    const [techRows] = await db.execute(
-        `SELECT project_id AS projectId, tech_name AS techName FROM project_tech_tags`
-    );
     const techMap = new Map();
     for (const row of techRows) {
         if (!techMap.has(row.projectId)) techMap.set(row.projectId, []);
@@ -332,81 +411,7 @@ export const getAssignmentOptions = async () => {
         techStack: techMap.get(p.id) || []
     }));
 
-    const [teams] = await db.execute(
-        `SELECT
-            t.id,
-            t.team_code AS teamCode,
-            t.team_name AS teamName,
-            t.batch,
-            leader.name AS leaderName,
-            COUNT(DISTINCT tm.student_id) AS memberCount,
-            MAX(CASE WHEN pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS') THEN pa.allocation_code END) AS activeAllocationCode
-         FROM teams t
-         INNER JOIN users leader ON leader.id = t.leader_student_id
-         LEFT JOIN team_members tm ON tm.team_id = t.id
-         LEFT JOIN project_allocations pa
-           ON pa.target_type = 'TEAM' AND pa.team_id = t.id AND pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS')
-         GROUP BY t.id, t.team_code, t.team_name, t.batch, leader.name
-         ORDER BY t.team_code ASC`
-    );
-
-    const [students] = await db.execute(
-        `SELECT
-            u.id,
-            u.name,
-            u.email,
-            u.college_id AS collegeId,
-            u.section,
-            COALESCE(MAX(sp.batch), '2025-27') AS batch,
-            MAX(sp.semester) AS semester,
-            MAX(tm.team_id) AS teamId,
-            MAX(CASE WHEN pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS') THEN pa.allocation_code END) AS activeAllocationCode
-         FROM users u
-         LEFT JOIN student_profiles sp ON sp.user_id = u.id
-         LEFT JOIN team_members tm ON tm.student_id = u.id
-         LEFT JOIN project_allocations pa
-           ON (
-               (pa.target_type = 'STUDENT' AND pa.student_id = u.id)
-               OR (pa.target_type = 'TEAM' AND pa.team_id = tm.team_id)
-           )
-           AND pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS')
-         WHERE u.role = 'STUDENT' AND u.account_status IN ('ACTIVE', 'PENDING_ACTIVATION')
-         GROUP BY u.id, u.name, u.email, u.college_id, u.section
-         ORDER BY u.name ASC`
-    );
-
-    const [facultyRows] = await db.execute(
-        `SELECT
-            u.id,
-            u.name,
-            u.email,
-            u.college_id AS collegeId,
-            MAX(fp.department) AS department,
-            COALESCE(MAX(fp.designation), 'Faculty') AS designation,
-            COALESCE(MAX(fp.max_supervision_limit), 10) AS maxSupervisionLimit,
-            COUNT(DISTINCT CASE WHEN pa.status IN ('PENDING_APPROVAL','ASSIGNED','IN_PROGRESS') THEN pa.id END) AS activeSupervisions
-         FROM users u
-         LEFT JOIN faculty_profiles fp ON fp.user_id = u.id
-         LEFT JOIN project_allocations pa ON pa.faculty_id = u.id
-         WHERE u.role = 'FACULTY' AND u.account_status = 'ACTIVE'
-         GROUP BY u.id, u.name, u.email, u.college_id
-         ORDER BY u.name ASC`
-    );
-
-    const [batchRows] = await db.execute(
-        `SELECT DISTINCT batch
-         FROM (
-             SELECT batch FROM student_profiles WHERE batch IS NOT NULL AND TRIM(batch) <> ''
-             UNION
-             SELECT batch FROM teams WHERE batch IS NOT NULL AND TRIM(batch) <> ''
-             UNION
-             SELECT batch FROM project_allocations WHERE batch IS NOT NULL AND TRIM(batch) <> ''
-         ) AS all_batches
-         ORDER BY batch DESC`
-    );
-
     const batches = batchRows.map((row) => row.batch).filter(Boolean);
-
     return {
         projects: formattedProjects,
         teams: teams.map((t) => ({
@@ -485,7 +490,7 @@ export const facultyAssignProject = async ({
         const [projectRows] = await connection.execute(
             `SELECT id, project_code, title, approval_status, availability_status, allow_multiple_teams
              FROM project_ideas
-             WHERE id = ?
+             WHERE id = ? AND deleted_at IS NULL
              LIMIT 1 FOR UPDATE`,
             [projectId]
         );
@@ -620,7 +625,7 @@ export const studentSelectProject = async ({ studentUserId, projectId, remarks =
         const [projectRows] = await connection.execute(
             `SELECT id, project_code, title, faculty_id, approval_status, availability_status, allow_multiple_teams
              FROM project_ideas
-             WHERE id = ?
+             WHERE id = ? AND deleted_at IS NULL
              LIMIT 1 FOR UPDATE`,
             [projectId]
         );
@@ -646,9 +651,11 @@ export const studentSelectProject = async ({ studentUserId, projectId, remarks =
 
         // Determine if student belongs to a team
         const [teamMemberships] = await connection.execute(
-            `SELECT t.id AS team_id, t.team_name, t.leader_student_id, t.assigned_faculty_id, t.batch
+            `SELECT t.id AS team_id, t.team_name, t.leader_student_id, t.assigned_faculty_id, t.batch,
+                    leader.name AS leader_name
              FROM team_members tm
              INNER JOIN teams t ON t.id = tm.team_id
+             INNER JOIN users leader ON leader.id = t.leader_student_id
              WHERE tm.student_id = ?
              LIMIT 1`,
             [studentUserId]
@@ -658,6 +665,7 @@ export const studentSelectProject = async ({ studentUserId, projectId, remarks =
         let targetId = studentUserId;
         let resolvedBatch = null;
         let supervisorId = project.faculty_id || null;
+        let teamLeaderName = "";
 
         if (teamMemberships.length > 0) {
             const team = teamMemberships[0];
@@ -671,6 +679,7 @@ export const studentSelectProject = async ({ studentUserId, projectId, remarks =
             targetId = team.team_id;
             resolvedBatch = team.batch;
             supervisorId = supervisorId || team.assigned_faculty_id || null;
+            teamLeaderName = team.leader_name || "Your Team Leader";
         } else {
             const [profileRows] = await connection.execute(
                 `SELECT batch, assigned_faculty_id FROM student_profiles WHERE user_id = ? LIMIT 1`,
@@ -694,6 +703,15 @@ export const studentSelectProject = async ({ studentUserId, projectId, remarks =
             pendingApproval,
             nextAvailabilityStatus: project.allow_multiple_teams ? "AVAILABLE" : "SELECTED"
         });
+
+        if (targetType === "TEAM" && created.studentIds.length > 0) {
+            await insertNotifications(
+                connection,
+                created.studentIds,
+                "Project Selected by Team Leader",
+                `${teamLeaderName} selected project "${project.title}" (${project.project_code}) for team "${created.targetName}".`
+            );
+        }
 
         if (supervisorId) {
             await insertNotifications(
@@ -901,22 +919,6 @@ export const getAllocationLedger = async (filters, actorUser) => {
         : "";
     const scopeParams = scopeWhere ? [actorUser.id] : [];
 
-    const [summaryRows] = await db.execute(
-        `SELECT
-            COUNT(*) AS total,
-            SUM(CASE WHEN allocation_type = 'STUDENT_SELECTED' THEN 1 ELSE 0 END) AS studentSelected,
-            SUM(CASE WHEN allocation_type = 'FACULTY_ASSIGNED' THEN 1 ELSE 0 END) AS facultyAssigned,
-            SUM(CASE WHEN allocation_type = 'FACULTY_REASSIGNED' THEN 1 ELSE 0 END) AS reassigned
-         FROM project_allocations
-         ${scopeWhere}`,
-        scopeParams
-    );
-
-    const [batchRows] = await db.execute(
-        `SELECT DISTINCT batch FROM project_allocations ${scopeWhere} ORDER BY batch DESC`,
-        scopeParams
-    );
-
     const { whereSql, params } = buildLedgerWhereClause(filters, actorUser);
 
     const baseFrom = `
@@ -927,40 +929,60 @@ export const getAllocationLedger = async (filters, actorUser) => {
         LEFT JOIN users stu ON stu.id = pa.student_id
     `;
 
-    const [countRows] = await db.execute(
-        `SELECT COUNT(*) AS totalCount ${baseFrom} ${whereSql}`,
-        params
-    );
+    const [
+        [summaryRows],
+        [batchRows],
+        [countRows],
+        [rows]
+    ] = await Promise.all([
+        db.execute(
+            `SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN allocation_type = 'STUDENT_SELECTED' THEN 1 ELSE 0 END) AS studentSelected,
+                SUM(CASE WHEN allocation_type = 'FACULTY_ASSIGNED' THEN 1 ELSE 0 END) AS facultyAssigned,
+                SUM(CASE WHEN allocation_type = 'FACULTY_REASSIGNED' THEN 1 ELSE 0 END) AS reassigned
+             FROM project_allocations
+             ${scopeWhere}`,
+            scopeParams
+        ),
+        db.execute(
+            `SELECT DISTINCT batch FROM project_allocations ${scopeWhere} ORDER BY batch DESC`,
+            scopeParams
+        ),
+        db.execute(
+            `SELECT COUNT(*) AS totalCount ${baseFrom} ${whereSql}`,
+            params
+        ),
+        db.query(
+            `SELECT
+                pa.id,
+                pa.allocation_code AS allocationCode,
+                pa.project_id AS projectId,
+                pi.project_code AS projectCode,
+                pi.title AS projectTitle,
+                pa.target_type AS targetType,
+                pa.team_id AS teamId,
+                pa.student_id AS studentId,
+                COALESCE(t.team_name, stu.name) AS targetName,
+                COALESCE(t.team_code, stu.college_id) AS targetCode,
+                pa.faculty_id AS facultyId,
+                fac.name AS facultyName,
+                pa.allocation_type AS allocationType,
+                pa.status,
+                pa.progress_percent AS progressPercent,
+                pa.batch,
+                DATE_FORMAT(pa.assigned_date, '%Y-%m-%d') AS assignedDate,
+                DATE_FORMAT(pa.deadline_date, '%Y-%m-%d') AS deadlineDate,
+                pa.remarks,
+                pa.created_at AS createdAt
+             ${baseFrom}
+             ${whereSql}
+             ORDER BY pa.created_at DESC, pa.id DESC
+             LIMIT ? OFFSET ?`,
+            [...params, limit, offset]
+        )
+    ]);
     const filteredTotal = Number(countRows[0]?.totalCount || 0);
-
-    const [rows] = await db.query(
-        `SELECT
-            pa.id,
-            pa.allocation_code AS allocationCode,
-            pa.project_id AS projectId,
-            pi.project_code AS projectCode,
-            pi.title AS projectTitle,
-            pa.target_type AS targetType,
-            pa.team_id AS teamId,
-            pa.student_id AS studentId,
-            COALESCE(t.team_name, stu.name) AS targetName,
-            COALESCE(t.team_code, stu.college_id) AS targetCode,
-            pa.faculty_id AS facultyId,
-            fac.name AS facultyName,
-            pa.allocation_type AS allocationType,
-            pa.status,
-            pa.progress_percent AS progressPercent,
-            pa.batch,
-            DATE_FORMAT(pa.assigned_date, '%Y-%m-%d') AS assignedDate,
-            DATE_FORMAT(pa.deadline_date, '%Y-%m-%d') AS deadlineDate,
-            pa.remarks,
-            pa.created_at AS createdAt
-         ${baseFrom}
-         ${whereSql}
-         ORDER BY pa.created_at DESC, pa.id DESC
-         LIMIT ? OFFSET ?`,
-        [...params, limit, offset]
-    );
 
     const s = summaryRows[0] || {};
     return {
@@ -1038,25 +1060,26 @@ export const getAllocationById = async (allocationId, actorUser) => {
 
     const allocation = rows[0];
 
-    const membersPromise = allocation.targetType === "TEAM" && allocation.teamId
-        ? db.execute(
-            `SELECT u.id, u.name, u.email, u.college_id AS collegeId,
-                    (t.leader_student_id = u.id) AS isLeader
-             FROM team_members tm
-             INNER JOIN users u ON u.id = tm.student_id
-             INNER JOIN teams t ON t.id = tm.team_id
-             WHERE tm.team_id = ?
-             ORDER BY isLeader DESC, u.name ASC`,
-            [allocation.teamId]
-        )
-        : allocation.studentId
+    const membersPromise =
+        allocation.targetType === "TEAM" && allocation.teamId
             ? db.execute(
-                `SELECT id, name, email, college_id AS collegeId FROM users WHERE id = ? LIMIT 1`,
-                [allocation.studentId]
-            )
-            : Promise.resolve([[]]);
+                  `SELECT u.id, u.name, u.email, u.college_id AS collegeId,
+                          (t.leader_student_id = u.id) AS isLeader
+                   FROM team_members tm
+                   INNER JOIN users u ON u.id = tm.student_id
+                   INNER JOIN teams t ON t.id = tm.team_id
+                   WHERE tm.team_id = ?
+                   ORDER BY isLeader DESC, u.name ASC`,
+                  [allocation.teamId]
+              )
+            : allocation.studentId
+              ? db.execute(
+                    `SELECT id, name, email, college_id AS collegeId FROM users WHERE id = ? LIMIT 1`,
+                    [allocation.studentId]
+                )
+              : Promise.resolve([[]]);
 
-    const [[rawMembers], [milestones], [techRows]] = await Promise.all([
+    const [[memberRows], [milestones], [techRows]] = await Promise.all([
         membersPromise,
         db.execute(
             `SELECT
@@ -1077,10 +1100,10 @@ export const getAllocationById = async (allocationId, actorUser) => {
         )
     ]);
 
-    const members = rawMembers.map((m) => ({
-        ...m,
-        isLeader: allocation.targetType === "TEAM" && allocation.teamId ? Boolean(m.isLeader) : false
-    }));
+    const members =
+        allocation.targetType === "TEAM" && allocation.teamId
+            ? memberRows.map((m) => ({ ...m, isLeader: Boolean(m.isLeader) }))
+            : memberRows.map((s) => ({ ...s, isLeader: false }));
 
     if (actorUser.role === "STUDENT") {
         const isMember = members.some((m) => Number(m.id) === Number(actorUser.id));

@@ -3,6 +3,7 @@ import crypto from "crypto";
 import bcrypt from "bcryptjs";
 
 import { db } from "../config/db.js";
+import { invalidateUserAuthCache } from "../middleware/authMiddleware.js";
 import { sendEmail } from "./emailService.js";
 
 // Generate a secure random token
@@ -204,6 +205,7 @@ export const resetPassword = async (token, newPassword) => {
         );
 
         await connection.commit();
+        invalidateUserAuthCache(user.user_id);
 
         return {
             message: "Password set successfully. Your account is active."
